@@ -145,10 +145,10 @@ FeaturePrefab.Parameters(root, bus.Parameters().Concat(mine).ToArray());
 
 | | `SyncedAnchor` | `AnchorBus` |
 | --- | --- | --- |
-| Synced bits | 66 each | 57 for all, or 65 with a value for each slot |
-| Constraints | 7 each | 5 for all, however many slots |
-| Contacts | 6 each, local-only | 4 for all, local-only |
-| Heading | Synced | None: slots stand upright in the world's axes |
+| Synced bits | 66 each | 57 for all; 8 more for a value for each slot, 8 more for a heading for each |
+| Constraints | 7 each | 5 for all, however many slots (6 with headings) |
+| Contacts | 6 each, local-only | 4 for all, local-only (6 with headings) |
+| Heading | Synced | Upright in the world's axes, or turned about the vertical if the bus carries headings |
 | People present when it is placed | See it within about a second | See it within about two seconds |
 | People who arrive later | See it at once | See it within one turn |
 | Kept between sessions | No | Yes, with the avatar |
@@ -260,6 +260,40 @@ Used by the shape collector of
 why it exists, and by the game master's kit of
 [adventure-tools](https://github.com/CassidyPrather/adventure-tools).
 
+### A heading for each slot
+
+A bus can also keep which way each slot faces, about the vertical:
+
+```csharp
+var bus = AnchorBus.Configure(root, "My/Bus", slots: 6, new[] { carryPoint }, headings: true);
+```
+
+A slot then faces the way its carry point faced when it was placed. A
+sender half a metre ahead of the cursor is read by a receiver that rides
+the cursor in the world's axes, so what it reads is the direction the
+cursor faces. An animator has no arctangent, but a blend tree laid out by
+direction has one: thirty-two clips round a ring, each giving the angle
+for its direction. An angle wraps round somewhere, so each clip gives it
+twice, counted from north and from south, and the placing layer copies
+whichever count has its wrap on the far side.
+
+The heading rides the channel with the slot, as a value does: eight
+synced bits for every slot's heading together, in steps of about a
+degree and a half. Every client, the wearer's own too, turns the slot
+from that number, through a blend tree of nine quaternions an eighth of a
+turn apart. So everyone sees the same heading, and a late arrival has it
+with the slot's place.
+
+What it costs, beyond the eight bits: one local-only contact pair, one
+constraint, and a few hundred states' worth of clips in the animator. It
+leans on what the places lean on, and on one thing more: that a
+receiver's `_SenderLocalPosition` is measured in the receiver's own axes
+when the receiver keeps the world's.
+
+Used by the game master's kit of
+[adventure-tools](https://github.com/CassidyPrather/adventure-tools),
+where a thing faces the way the wearer turns it as they set it down.
+
 ### Compared with earlier approaches
 
 [JuzoVR's WorldSync](https://github.com/JuzoVR/WorldSync) and
@@ -332,7 +366,9 @@ Known limits:
 - An anchor dropped beyond the range is clamped to its edge for remote
   viewers. Raise `range` in `SyncedAnchor.Configure` for larger worlds; the
   resolution grows with it (3.1 cm at ±1000 m).
-- Only the heading is synced, not tilt. Drop things upright.
+- Only the heading is synced, not tilt. Drop things upright. On a bus,
+  the heading is about the vertical only, and only if the bus carries
+  headings.
 - Each synced anchor costs 66 bits. Two on one avatar is 132 of VRChat's
   256.
 

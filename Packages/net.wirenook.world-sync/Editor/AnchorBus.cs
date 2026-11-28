@@ -43,9 +43,17 @@ namespace Wirenook.WorldSync.Editor
     /// The cost of another slot is parameters that are not synced and states
     /// in the animator, which is why this is generated and not drawn.
     ///
-    /// Slots have a position and stand upright in the world's axes; there is
-    /// no heading. <see cref="WorldGrid"/> holds the arithmetic, as it does
-    /// for a synced anchor.
+    /// Slots have a position and stand upright in the world's axes.
+    /// <see cref="WorldGrid"/> holds the arithmetic, as it does for a
+    /// synced anchor.
+    ///
+    /// A bus can also carry a heading for each slot (<see cref="Heading"/>):
+    /// which way the cursor faced about the vertical when the slot was
+    /// placed. It is measured as the position is, by a contact, and rides
+    /// the channel as one more synced float, so every slot's heading
+    /// together costs eight bits and a slot is turned in steps of about a
+    /// degree and a half. Every client, the wearer's included, turns the
+    /// slot from the number and not from the cursor, so all of them agree.
     ///
     /// A bus can also carry one value for each slot (<see cref="Value"/>):
     /// a size, a setting, anything that fits in the eight bits a synced
@@ -88,6 +96,15 @@ namespace Wirenook.WorldSync.Editor
         /// <summary>Synced bits the values of every slot cost together, on a bus that carries them.</summary>
         public const int ValueBits = 8;
 
+        /// <summary>Synced bits the headings of every slot cost together, on a bus that carries them.</summary>
+        public const int HeadingBits = 8;
+
+        /// <summary>Metres ahead of the cursor the point is that its heading is read from.</summary>
+        public const float HeadingArm = 0.5f;
+
+        /// <summary>How many directions the reading of a heading is worked out between.</summary>
+        public const int HeadingSamples = 32;
+
         /// <summary>How far a value has to be from what was last read out before it is read out again.</summary>
         public const float ValueDrift = 0.003f;
 
@@ -99,13 +116,14 @@ namespace Wirenook.WorldSync.Editor
         private readonly WorldGrid _grid;
         private readonly int _slots;
         private readonly float[] _values;
+        private readonly bool _headings;
 
         private GameObject _cursor;
         private Transform _cursorCell;
         private readonly List<Transform> _cells = new List<Transform>();
         private readonly List<Transform> _poses = new List<Transform>();
 
-        private AnchorBus(GameObject root, string prefix, int slots, float range, float[] values)
+        private AnchorBus(GameObject root, string prefix, int slots, float range, float[] values, bool headings)
         {
             if (slots < 1 || slots > 250) throw new ArgumentOutOfRangeException(nameof(slots), "A bus carries 1 to 250 slots.");
             if (values != null && values.Length != slots)
@@ -114,6 +132,7 @@ namespace Wirenook.WorldSync.Editor
             _prefix = prefix;
             _slots = slots;
             _values = values;
+            _headings = headings;
             _grid = new WorldGrid(range);
         }
 
@@ -122,8 +141,11 @@ namespace Wirenook.WorldSync.Editor
         /// <summary>Whether each slot has a value beside its place.</summary>
         public bool HasValues => _values != null;
 
+        /// <summary>Whether each slot has a heading beside its place.</summary>
+        public bool HasHeadings => _headings;
+
         /// <summary>Synced bits this bus costs.</summary>
-        public int Bits => SyncedBits + (HasValues ? ValueBits : 0);
+        public int Bits => SyncedBits + (HasValues ? ValueBits : 0) + (HasHeadings ? HeadingBits : 0);
         public WorldGrid Grid => _grid;
 
         /// <summary>The object that is measured. It follows the carry points given to <see cref="Configure"/>.</summary>
@@ -168,6 +190,33 @@ namespace Wirenook.WorldSync.Editor
         /// </summary>
         public string Stale => _prefix + "/Stale";
 
+        /// <summary>
+        /// The slot's heading, on a bus that carries them: -1 to 1 for
+        /// half a turn either way about the vertical, clockwise from above
+        /// as it grows, 0 facing along the world's z axis. A float that is
+        /// not synced: on the wearer's client it is what was measured when
+        /// the slot was placed, on every other what the channel last said.
+        /// </summary>
+        public string Heading(int slot) => _prefix + "/" + slot + "/Turn";
+
+        /// <summary>The channel's eight bits for the heading of the slot on air.</summary>
+        public string SentHeading => _prefix + "/TxTurn";
+
+        /// <summary>The receiver's parameter for the cursor's heading; VRChat appends the axis readings.</summary>
+        public string YawReading => _prefix + "/Yaw";
+
+        /// <summary>On the wearer's client: the point ahead of the cursor, in the world's axes, on one axis.</summary>
+        public string YawAxis(string axis) => YawReading + "_SenderLocalPosition" + axis;
+
+        // The cursor's heading as two numbers, each the same angle counted
+        // from a different place, so that one of them is always far from
+        // where its count wraps round.
+        private string YawFromNorth => _prefix + "/YawNorth";
+        private string YawFromSouth => _prefix + "/YawSouth";
+
+        /// <summary>On the wearer's client: the cursor's heading as last latched, in a slot's own terms.</summary>
+        public string CursorHeading => _prefix + "/CursorTurn";
+
         private string Aired(int slot) => _prefix + "/" + slot + "/ValueAired";
         private string Drift(int slot) => _prefix + "/" + slot + "/ValueDrift";
 
@@ -208,11 +257,16 @@ namespace Wirenook.WorldSync.Editor
         /// For a bus that carries a value with each slot: what each slot's
         /// value rests at, 0 to 1, in slot order. Null for a bus without.
         /// </param>
+        /// <param name="headings">
+        /// Whether each slot keeps which way the cursor faced when it was
+        /// placed. The carry points then say it: a slot faces the way the
+        /// point it was placed from faces, about the vertical.
+        /// </param>
         public static AnchorBus Configure(GameObject root, string prefix, int slots, Transform[] carryPoints, float range = 512f,
-            float[] values = null)
+            float[] values = null, bool headings = false)
         {
             if (carryPoints == null || carryPoints.Length == 0) throw new ArgumentException("A bus needs a carry point.", nameof(carryPoints));
-            var bus = new AnchorBus(root, prefix, slots, range, values);
+            var bus = new AnchorBus(root, prefix, slots, range, values, headings);
             bus.Build(carryPoints);
             return bus;
         }
@@ -253,6 +307,28 @@ namespace Wirenook.WorldSync.Editor
                 var cell = FeaturePrefab.Child(world, "Slot " + slot + " Cell");
                 _cells.Add(cell.transform);
                 _poses.Add(FeaturePrefab.Child(cell, "Slot " + slot).transform);
+            }
+
+            // The heading: a point ahead of the cursor, read by a receiver
+            // that sits on the cursor and keeps the world's axes. What it
+            // reads is the way the cursor faces, as a direction.
+            var ahead = _cursor.transform.Find("Ahead");
+            var frame = world.transform.Find("Heading Frame");
+            if (_headings)
+            {
+                var point = FeaturePrefab.Child(_cursor, "Ahead");
+                point.transform.localPosition = new Vector3(0f, 0f, HeadingArm);
+                point.transform.localRotation = Quaternion.identity;
+                Sender(point, 0.25f, "yaw");
+                var around = FeaturePrefab.Child(world, "Heading Frame");
+                Follow<VRCPositionConstraint>(around, (_cursor.transform, 1f));
+                Receiver(around, "Heading Receiver", YawReading, "yaw");
+            }
+            else
+            {
+                // One built before, with headings, and now without.
+                if (ahead != null) UnityEngine.Object.DestroyImmediate(ahead.gameObject);
+                if (frame != null) UnityEngine.Object.DestroyImmediate(frame.gameObject);
             }
         }
 
@@ -337,6 +413,13 @@ namespace Wirenook.WorldSync.Editor
                     fx.Float(Value(slot), _values[slot - 1]).Float(Aired(slot), _values[slot - 1]).Float(Drift(slot));
             }
 
+            if (HasHeadings)
+            {
+                fx.Float(SentHeading).Float(YawAxis("X")).Float(YawAxis("Z")).Float(YawFromNorth).Float(YawFromSouth).Float(CursorHeading);
+                for (var slot = 1; slot <= _slots; slot++) fx.Float(Heading(slot));
+                YawLayer(fx);
+            }
+
             DecodeLayer(fx);
             PlaceLayer(fx, place, clear, carryFor);
             BroadcastLayer(fx, broadcast);
@@ -387,6 +470,49 @@ namespace Wirenook.WorldSync.Editor
             }
         }
 
+        /// <summary>An angle about the vertical, in degrees, as the number a heading travels as: -1 to 1 for half a turn either way.</summary>
+        public static float HeadingOf(float degrees) => Mathf.DeltaAngle(0f, degrees) / 180f;
+
+        /// <summary>
+        /// The wearer's client works out which way the cursor faces, all
+        /// the time: the reading is a direction, and an animator has no
+        /// arctangent, but a blend tree laid out by direction has. Each of
+        /// its clips stands at one direction and says that direction's
+        /// angle; between two of them the tree gives the angle between.
+        ///
+        /// An angle wraps round somewhere, and between the two clips either
+        /// side of the wrap the tree would give nonsense. So every clip says
+        /// its angle twice, once counted from north and once from south,
+        /// and whoever reads the pair (<see cref="PlaceLayer"/>) takes the
+        /// one whose wrap is on the far side.
+        /// </summary>
+        private void YawLayer(ControllerBuilder fx)
+        {
+            var tree = new BlendTree
+            {
+                name = _prefix + " yaw", blendType = BlendTreeType.FreeformDirectional2D,
+                blendParameter = YawAxis("X"), blendParameterY = YawAxis("Z"), hideFlags = HideFlags.HideInHierarchy,
+            };
+            AssetDatabase.AddObjectToAsset(tree, fx.Controller);
+            for (var sample = 0; sample < HeadingSamples; sample++)
+            {
+                var degrees = -180f + 360f * (sample + 1) / HeadingSamples;
+                var north = degrees / 180f;
+                var south = Mathf.DeltaAngle(180f, degrees) / 180f;
+                var radians = degrees * Mathf.Deg2Rad;
+                var clip = fx.Clip(_prefix + " yaw " + degrees.ToString("0.##"), built => built
+                    .Parameter(YawFromNorth, north).Parameter(YawFromSouth, south));
+                tree.AddChild(clip, new Vector2(Mathf.Sin(radians), Mathf.Cos(radians)) * HeadingArm);
+            }
+
+            // Only where there is a reading: everyone else's would be a direction of no length.
+            var layer = fx.Layer(_prefix + " Yaw");
+            var blind = layer.State("Blind");
+            var reading = layer.State("Reading", tree);
+            blind.To(reading).IfTrue("IsLocal");
+            reading.To(blind).IfFalse("IsLocal");
+        }
+
         /// <summary>Moves the cursor's cell and every slot from their parameters, on every client.</summary>
         private void DecodeLayer(ControllerBuilder fx)
         {
@@ -400,6 +526,33 @@ namespace Wirenook.WorldSync.Editor
                     trees.Add(Slide(fx, _cells[slot - 1], component, Cell(slot, Axes[i]), 0f, -_grid.Range, WorldGrid.MaxIndex, _grid.Range));
                     trees.Add(Slide(fx, _poses[slot - 1], component, Fine(slot, Axes[i]),
                         -WorldGrid.FineReach, -_grid.Cell, WorldGrid.FineReach, _grid.Cell));
+                }
+            }
+
+            if (HasHeadings)
+            {
+                // A slot's heading turns it about the vertical: clips an
+                // eighth of a turn apart, and the tree between them.
+                for (var slot = 1; slot <= _slots; slot++)
+                {
+                    var pose = _poses[slot - 1];
+                    var path = FeaturePrefab.PathTo(_root, pose);
+                    var steps = new List<(float, Motion)>();
+                    for (var step = -4; step <= 4; step++)
+                    {
+                        var turn = step * 0.25f;
+                        // Half the angle, by hand: a quaternion and its negative
+                        // are the same turn, and this keeps to one sign all the way round.
+                        var half = turn * 90f * Mathf.Deg2Rad;
+                        var facing = new Quaternion(0f, Mathf.Sin(half), 0f, Mathf.Cos(half));
+                        steps.Add((turn, fx.Clip(_prefix + " " + pose.name + " facing " + turn.ToString("0.##"), clip => clip
+                            .Constant(path, typeof(Transform), "m_LocalRotation.x", facing.x)
+                            .Constant(path, typeof(Transform), "m_LocalRotation.y", facing.y)
+                            .Constant(path, typeof(Transform), "m_LocalRotation.z", facing.z)
+                            .Constant(path, typeof(Transform), "m_LocalRotation.w", facing.w))));
+                    }
+
+                    trees.Add(fx.Tree(_prefix + " " + pose.name + " facing", Heading(slot), steps.ToArray()));
                 }
             }
 
@@ -456,6 +609,28 @@ namespace Wirenook.WorldSync.Editor
             idle.To(clearing).IfTrue("IsLocal").IfTrue(clear);
             clearing.To(idle).IfFalse(clear);
 
+            // The heading, latched after the position while the cursor is
+            // still held: whichever of the two counts of the angle wraps
+            // round on the far side is the one copied, into a slot's terms.
+            // Shared by every slot; each goes on to its own store by its number.
+            StateBuilder[] heads = null;
+            if (HasHeadings)
+            {
+                VRC_AvatarParameterDriver.Parameter Ranged(string source, float low, float high, float toLow, float toHigh) =>
+                    new VRC_AvatarParameterDriver.Parameter
+                    {
+                        type = VRC_AvatarParameterDriver.ChangeType.Copy, source = source, name = CursorHeading,
+                        convertRange = true, sourceMin = low, sourceMax = high, destMin = toLow, destMax = toHigh,
+                    };
+                var north = layer.State("Heading North", Ride(0, true));
+                north.Behaviour<VRCAvatarParameterDriver>(driver => Drive(driver, Copy(YawFromNorth, CursorHeading)));
+                var east = layer.State("Heading South-East", Ride(0, true));
+                east.Behaviour<VRCAvatarParameterDriver>(driver => Drive(driver, Ranged(YawFromSouth, -0.5f, 0f, 0.5f, 1f)));
+                var west = layer.State("Heading South-West", Ride(0, true));
+                west.Behaviour<VRCAvatarParameterDriver>(driver => Drive(driver, Ranged(YawFromSouth, 0f, 0.5f, -1f, -0.5f)));
+                heads = new[] { north, east, west };
+            }
+
             // The choice is remembered at once: a menu button is only down
             // for as long as a finger is.
             var chosen = layer.State("Chosen", Ride(0, false));
@@ -505,6 +680,7 @@ namespace Wirenook.WorldSync.Editor
                         changes.Add(Copy(FineReading(axis), Fine(index, axis)));
                     }
 
+                    if (HasHeadings) changes.Add(Copy(CursorHeading, Heading(index)));
                     changes.Add(Set(Placed(index), 1f));
                     // Read this one out next.
                     changes.Add(Set(Fresh, index));
@@ -514,7 +690,19 @@ namespace Wirenook.WorldSync.Editor
                 chosen.To(aim).Equal(Pending, slot);
                 aim.To(measure).AfterTime(1f);
                 measure.To(latch).AfterTime(1f);
-                latch.To(store).AfterTime(1f);
+                if (heads == null)
+                {
+                    latch.To(store).AfterTime(1f);
+                }
+                else
+                {
+                    // North if the point ahead is not south of the cursor; otherwise by which side it is on.
+                    latch.To(heads[0]).AfterTime(1f).Greater(YawAxis("Z"), -0.00001f);
+                    latch.To(heads[1]).AfterTime(1f).Greater(YawAxis("X"), -0.00001f);
+                    latch.To(heads[2]).AfterTime(1f);
+                    foreach (var head in heads) head.To(store).Equal(Pending, slot);
+                }
+
                 store.To(done).AfterTime(0f);
             }
 
@@ -556,6 +744,7 @@ namespace Wirenook.WorldSync.Editor
                     }
 
                     changes.Add(Copy(Placed(index), SentPlaced));
+                    if (HasHeadings) changes.Add(Copy(Heading(index), SentHeading));
                     if (HasValues)
                     {
                         changes.Add(Copy(Value(index), SentValue));
@@ -642,6 +831,7 @@ namespace Wirenook.WorldSync.Editor
 
                         changes.Add(Copy(SentPlaced, Placed(index)));
                         if (HasValues) changes.Add(Copy(SentValue, Value(index)));
+                        if (HasHeadings) changes.Add(Copy(SentHeading, Heading(index)));
                         // On every client but the wearer's: these are the copies.
                         Drive(driver, false, changes.ToArray());
                     });
@@ -710,6 +900,16 @@ namespace Wirenook.WorldSync.Editor
                     yield return AnimatorOnly(Aired(slot), _values[slot - 1]);
                     yield return AnimatorOnly(Drift(slot), 0f);
                 }
+            }
+
+            if (HasHeadings)
+            {
+                yield return Synced(SentHeading, ParameterSyncType.Float, 0f);
+                foreach (var axis in Axes) yield return AnimatorOnly(YawAxis(axis), 0f);
+                yield return AnimatorOnly(YawFromNorth, 0f);
+                yield return AnimatorOnly(YawFromSouth, 0f);
+                yield return AnimatorOnly(CursorHeading, 0f);
+                for (var slot = 1; slot <= _slots; slot++) yield return Kept(Heading(slot), ParameterSyncType.Float, 0f);
             }
 
             yield return AnimatorOnly(SyncedAnchor.One, 1f);

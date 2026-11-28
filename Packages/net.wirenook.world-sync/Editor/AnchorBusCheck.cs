@@ -56,6 +56,15 @@ namespace Wirenook.WorldSync.Editor
             new Vector3(-0.6f, 2.2f, 0.9f),
         };
 
+        /// <summary>Which way each of those is faced, in degrees about the vertical, on a bus that carries headings.</summary>
+        private static readonly float[] Facings = { 0f, 37f, 90f, 135.5f, 179f, -179f, -92f, -45f, -3f, 180f, 163f, -170f };
+
+        /// <summary>How far a slot's heading may be from the one it was placed with, in degrees: the tree that reads it, and eight bits.</summary>
+        public const float HeadingAllowed = 2.5f;
+
+        /// <summary>The heading a client has turned a slot to, in degrees.</summary>
+        public static float Yaw(Client client, int slot) => client.Pose(slot).localEulerAngles.y;
+
         /// <returns>A report ending in "ok" or listing what failed.</returns>
         public static string Run(string prefabPath, string controllerPath, string prefix, int slots,
             string place, string clear, string broadcast, float range = 512f)
@@ -83,12 +92,17 @@ namespace Wirenook.WorldSync.Editor
             {
                 using (var wearer = new Client(prefab, controller, prefix, true, truncate))
                 {
+                    var turned = controller.parameters.Any(parameter => parameter.name == prefix + "/TxTurn");
                     var placed = new Vector3[slots];
+                    var faced = new float[slots];
                     var worstPlaced = 0f;
+                    var worstFaced = 0f;
                     for (var slot = 1; slot <= slots; slot++)
                     {
                         placed[slot - 1] = Places[(slot - 1) % Places.Length];
+                        faced[slot - 1] = Facings[(slot - 1) % Facings.Length];
                         wearer.Cursor = placed[slot - 1];
+                        wearer.CursorYaw = faced[slot - 1];
                         // A tap on a menu button.
                         wearer.Animator.SetInteger(place, slot);
                         wearer.Run(0.2f, grid);
@@ -97,6 +111,15 @@ namespace Wirenook.WorldSync.Editor
                         if (!wearer.Animator.GetBool(wearer.Bus + "/" + slot + "/Set"))
                             problems.Add("Slot " + slot + " was not marked as placed on the wearer's client.");
                         worstPlaced = Mathf.Max(worstPlaced, (wearer.Pose(slot).position - placed[slot - 1]).magnitude);
+                        if (turned) worstFaced = Mathf.Max(worstFaced, Mathf.Abs(Mathf.DeltaAngle(Yaw(wearer, slot), faced[slot - 1])));
+                    }
+
+                    if (turned)
+                    {
+                        if (worstFaced > HeadingAllowed - 1.5f)
+                            problems.Add("The wearer's own copy of a slot faces " + worstFaced.ToString("0.0") + " degrees off the way it was placed.");
+                        text.AppendLine((truncate ? "truncating" : "rounding") + ": headings on the wearer's copies within " +
+                                        worstFaced.ToString("0.00") + " degrees");
                     }
 
                     if (worstPlaced > range * 4e-6f + 1e-3f)
@@ -144,6 +167,7 @@ namespace Wirenook.WorldSync.Editor
                             if (complete < 0f && Enumerable.Range(1, slots).All(slot =>
                                     viewer.Animator.GetBool(viewer.Bus + "/" + slot + "/Set") &&
                                     (viewer.Pose(slot).position - placed[slot - 1]).magnitude <= allowed &&
+                                    (!turned || Mathf.Abs(Mathf.DeltaAngle(Yaw(viewer, slot), faced[slot - 1])) <= HeadingAllowed) &&
                                     (!valued || Valued(viewer, slot, Wanted(slot)))))
                                 complete = elapsed;
                         }
@@ -169,8 +193,8 @@ namespace Wirenook.WorldSync.Editor
                         // The wearer turns a dial: the slot is read out
                         // ahead of its turn, however long the round is, and
                         // only once.
-                        var turned = slots;
-                        wearer.Animator.SetFloat(prefix + "/" + turned + "/Value", 0.05f);
+                        var dialled = slots;
+                        wearer.Animator.SetFloat(prefix + "/" + dialled + "/Value", 0.05f);
                         var heard = -1f;
                         var aired = 0;
                         var wasOnAir = false;
@@ -187,10 +211,10 @@ namespace Wirenook.WorldSync.Editor
 
                             last.Ease(false);
                             last.Advance(grid);
-                            var onAir = Mathf.RoundToInt(wearer.Animator.GetFloat(prefix + "/Slot")) == turned;
+                            var onAir = Mathf.RoundToInt(wearer.Animator.GetFloat(prefix + "/Slot")) == dialled;
                             if (onAir && !wasOnAir && elapsed < 3f) aired++;
                             wasOnAir = onAir;
-                            if (heard < 0f && Valued(last, turned, 0.05f)) heard = elapsed;
+                            if (heard < 0f && Valued(last, dialled, 0.05f)) heard = elapsed;
                         }
 
                         if (heard < 0f || heard > 3f)
@@ -242,6 +266,9 @@ namespace Wirenook.WorldSync.Editor
 
             /// <summary>Where the bus's cursor is said to be: the readings the wearer's contacts would give are worked out from it.</summary>
             public Vector3 Cursor;
+
+            /// <summary>Which way the cursor is said to face, in degrees about the vertical: the reading of a bus that carries headings is worked out from it.</summary>
+            public float CursorYaw;
 
             /// <summary>
             /// Other synced parameters of the feature's, by name: each
@@ -307,6 +334,14 @@ namespace Wirenook.WorldSync.Editor
                         var cell = Mathf.RoundToInt(Animator.GetFloat(Bus + "/Cursor" + Axes[axis]));
                         Animator.SetFloat(Bus + "/Coarse_SenderLocalPosition" + Axes[axis], grid.CoarseReading(Cursor[axis]));
                         Animator.SetFloat(Bus + "/Fine_SenderLocalPosition" + Axes[axis], grid.Fine(Cursor[axis], cell));
+                    }
+
+                    if (_types.ContainsKey(Bus + "/Yaw_SenderLocalPositionX"))
+                    {
+                        // The point ahead of the cursor, in the world's axes.
+                        var radians = CursorYaw * Mathf.Deg2Rad;
+                        Animator.SetFloat(Bus + "/Yaw_SenderLocalPositionX", Mathf.Sin(radians) * AnchorBus.HeadingArm);
+                        Animator.SetFloat(Bus + "/Yaw_SenderLocalPositionZ", Mathf.Cos(radians) * AnchorBus.HeadingArm);
                     }
                 }
 
@@ -390,9 +425,11 @@ namespace Wirenook.WorldSync.Editor
                     _arriving[Bus + "/TxFine" + axis] = WorldGrid.Synced(wearer.Animator.GetFloat(Bus + "/TxFine" + axis));
                 }
 
-                // A bus that carries values has eight more bits on the channel.
+                // A bus that carries values has eight more bits on the channel, and one that carries headings eight more.
                 if (_types.ContainsKey(Bus + "/TxValue"))
                     _arriving[Bus + "/TxValue"] = WorldGrid.Synced(wearer.Animator.GetFloat(Bus + "/TxValue"));
+                if (_types.ContainsKey(Bus + "/TxTurn"))
+                    _arriving[Bus + "/TxTurn"] = WorldGrid.Synced(wearer.Animator.GetFloat(Bus + "/TxTurn"));
 
                 foreach (var name in AlsoSynced) Write(name, wearer.Read(name));
             }
@@ -403,7 +440,8 @@ namespace Wirenook.WorldSync.Editor
                 foreach (var arriving in _arriving)
                 {
                     // Whole numbers are never eased; only the fine floats may be.
-                    var smooth = eased && (arriving.Key.Contains("/TxFine") || arriving.Key.EndsWith("/TxValue", StringComparison.Ordinal));
+                    var smooth = eased && (arriving.Key.Contains("/TxFine") || arriving.Key.EndsWith("/TxValue", StringComparison.Ordinal) ||
+                                           arriving.Key.EndsWith("/TxTurn", StringComparison.Ordinal));
                     var held = Animator.GetFloat(arriving.Key);
                     Animator.SetFloat(arriving.Key, smooth ? held + (arriving.Value - held) * Mathf.Min(1f, Step / 0.1f) : arriving.Value);
                 }
@@ -426,15 +464,30 @@ namespace Wirenook.WorldSync.Editor
             Weight(prefab, "Coarse Proxy", grid.CoarseOriginWeight, problems);
             Weight(prefab, "Fine Proxy", grid.FineOriginWeight, problems);
 
-            var busContacts = world.GetComponentsInChildren<ContactBase>(true);
+            // The bus's own: a feature may keep contacts of its own under World too, for the world's axes.
+            var busContacts = world.GetComponentsInChildren<ContactBase>(true)
+                .Where(contact => contact.collisionTags.Any(tag => tag.StartsWith("Wirenook/Bus/", StringComparison.Ordinal))).ToArray();
             foreach (var contact in busContacts)
             {
                 if (!contact.localOnly) problems.Add(contact.name + " is not local-only; it would count for rank and run on every client.");
                 if (contact.radius > 3f) problems.Add(contact.name + " is larger than VRChat allows a contact to be.");
             }
 
-            if (busContacts.OfType<VRCContactReceiver>().Count() != 2 || busContacts.OfType<VRCContactSender>().Count() != 2)
-                problems.Add("The bus needs exactly two receivers and two senders under World.");
+            // A bus that carries headings has a third receiver there, round the cursor, and its sender ahead of the cursor.
+            var heading = world.Find("Heading Frame") != null;
+            if (busContacts.OfType<VRCContactReceiver>().Count() != (heading ? 3 : 2) || busContacts.OfType<VRCContactSender>().Count() != 2)
+                problems.Add("The bus needs exactly " + (heading ? "three" : "two") + " receivers and two senders under World.");
+            if (heading)
+            {
+                var ahead = Find(prefab, "Ahead");
+                var sender = ahead.GetComponent<VRCContactSender>();
+                if (sender == null || !sender.localOnly || ahead.parent == null || ahead.parent.name != "Cursor" ||
+                    Mathf.Abs(ahead.localPosition.z - AnchorBus.HeadingArm) > 1e-4f || Mathf.Abs(ahead.localPosition.x) > 1e-4f)
+                    problems.Add("The point a heading is read from has to be a local sender straight ahead of the cursor.");
+                var around = Find(prefab, "Heading Frame").GetComponent<VRCPositionConstraint>();
+                if (around == null || around.Sources.Count != 1 || around.Sources[0].SourceTransform != Find(prefab, "Cursor"))
+                    problems.Add("The heading's receiver has to ride the cursor by a position constraint, keeping the world's axes.");
+            }
 
             // The farthest a reading can be from its receiver has to be within
             // the two spheres' combined radii, or the contact never fires.
