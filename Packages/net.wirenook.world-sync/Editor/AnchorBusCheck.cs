@@ -297,19 +297,33 @@ namespace Wirenook.WorldSync.Editor
                 _local = local;
                 _truncate = truncate;
                 _instance = UnityEngine.Object.Instantiate(prefab);
-                Animator = _instance.AddComponent<Animator>();
-                Animator.runtimeAnimatorController = controller;
-                Animator.Rebind();
-                Animator.SetBool("IsLocal", local);
-                _types = controller.parameters.ToDictionary(parameter => parameter.name, parameter => parameter.type);
-                foreach (var layer in controller.layers)
+                try
                 {
-                    _states.Add(layer.stateMachine.states.ToDictionary(
-                        state => Animator.StringToHash(layer.name + "." + state.state.name), state => state.state));
-                }
+                    // A built avatar has an animator already; a feature prefab has none.
+                    Animator = _instance.GetComponent<Animator>();
+                    if (Animator == null) Animator = _instance.AddComponent<Animator>();
+                    // Nothing here is ever on screen; a built avatar's animator would otherwise skip its transforms.
+                    Animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+                    Animator.runtimeAnimatorController = controller;
+                    Animator.Rebind();
+                    _types = controller.parameters.ToDictionary(parameter => parameter.name, parameter => parameter.type);
+                    // VRChat sets its own parameters whatever type the controller gives them.
+                    if (_types.ContainsKey("IsLocal")) Write("IsLocal", local ? 1f : 0f);
+                    foreach (var layer in controller.layers)
+                    {
+                        _states.Add(layer.stateMachine.states.ToDictionary(
+                            state => Animator.StringToHash(layer.name + "." + state.state.name), state => state.state));
+                    }
 
-                _current = new int[controller.layers.Length];
-                Animator.Update(0f);
+                    _current = new int[controller.layers.Length];
+                    Animator.Update(0f);
+                }
+                catch
+                {
+                    // Nobody will dispose of a client that was never made; its copy would stay in the open scene.
+                    UnityEngine.Object.DestroyImmediate(_instance);
+                    throw;
+                }
             }
 
             public Transform Pose(int slot)
