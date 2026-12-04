@@ -338,9 +338,9 @@ namespace Wirenook.WorldSync.Editor
 
                     if (_types.ContainsKey(Bus + "/Yaw_SenderLocalPositionX"))
                     {
-                        // The point ahead of the cursor, in the world's axes.
+                        // The point north of the cursor, in the cursor's own axes.
                         var radians = CursorYaw * Mathf.Deg2Rad;
-                        Animator.SetFloat(Bus + "/Yaw_SenderLocalPositionX", Mathf.Sin(radians) * AnchorBus.HeadingArm);
+                        Animator.SetFloat(Bus + "/Yaw_SenderLocalPositionX", -Mathf.Sin(radians) * AnchorBus.HeadingArm);
                         Animator.SetFloat(Bus + "/Yaw_SenderLocalPositionZ", Mathf.Cos(radians) * AnchorBus.HeadingArm);
                     }
                 }
@@ -473,20 +473,28 @@ namespace Wirenook.WorldSync.Editor
                 if (contact.radius > 3f) problems.Add(contact.name + " is larger than VRChat allows a contact to be.");
             }
 
-            // A bus that carries headings has a third receiver there, round the cursor, and its sender ahead of the cursor.
+            // A bus that carries headings has a third sender there, due north of the cursor, and its receiver on the cursor.
             var heading = world.Find("Heading Frame") != null;
-            if (busContacts.OfType<VRCContactReceiver>().Count() != (heading ? 3 : 2) || busContacts.OfType<VRCContactSender>().Count() != 2)
-                problems.Add("The bus needs exactly " + (heading ? "three" : "two") + " receivers and two senders under World.");
+            if (busContacts.OfType<VRCContactReceiver>().Count() != 2 || busContacts.OfType<VRCContactSender>().Count() != (heading ? 3 : 2))
+                problems.Add("The bus needs exactly two receivers and " + (heading ? "three" : "two") + " senders under World.");
             if (heading)
             {
-                var ahead = Find(prefab, "Ahead");
-                var sender = ahead.GetComponent<VRCContactSender>();
-                if (sender == null || !sender.localOnly || ahead.parent == null || ahead.parent.name != "Cursor" ||
-                    Mathf.Abs(ahead.localPosition.z - AnchorBus.HeadingArm) > 1e-4f || Mathf.Abs(ahead.localPosition.x) > 1e-4f)
-                    problems.Add("The point a heading is read from has to be a local sender straight ahead of the cursor.");
+                var cursor = Find(prefab, "Cursor");
                 var around = Find(prefab, "Heading Frame").GetComponent<VRCPositionConstraint>();
-                if (around == null || around.Sources.Count != 1 || around.Sources[0].SourceTransform != Find(prefab, "Cursor"))
-                    problems.Add("The heading's receiver has to ride the cursor by a position constraint, keeping the world's axes.");
+                if (around == null || around.Sources.Count != 1 || around.Sources[0].SourceTransform != cursor)
+                    problems.Add("The point a heading is read from has to ride the cursor by a position constraint, keeping the world's axes.");
+                var north = Find(prefab, "Heading Frame").Find("North");
+                if (north == null) throw new InvalidOperationException("The heading frame has no point north of the cursor.");
+                var sender = north.GetComponent<VRCContactSender>();
+                if (sender == null || !sender.localOnly || north.parent != Find(prefab, "Heading Frame") ||
+                    Mathf.Abs(north.localPosition.z - AnchorBus.HeadingArm) > 1e-4f || Mathf.Abs(north.localPosition.x) > 1e-4f ||
+                    Mathf.Abs(north.localPosition.y) > 1e-4f)
+                    problems.Add("The point a heading is read from has to be a local sender due north of the cursor, in the world's axes.");
+                var feel = cursor.Find("Heading Receiver")?.GetComponent<VRCContactReceiver>();
+                if (feel == null || !feel.localOnly || feel.radius > 3f || feel.transform.localPosition != Vector3.zero ||
+                    feel.transform.localRotation != Quaternion.identity)
+                    problems.Add("The heading's receiver has to sit on the cursor, turning with it.");
+                if (cursor.Find("Ahead") != null) problems.Add("The cursor still carries the sender of the old heading rig.");
             }
 
             // The farthest a reading can be from its receiver has to be within

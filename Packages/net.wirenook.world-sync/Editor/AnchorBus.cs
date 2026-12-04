@@ -99,7 +99,7 @@ namespace Wirenook.WorldSync.Editor
         /// <summary>Synced bits the headings of every slot cost together, on a bus that carries them.</summary>
         public const int HeadingBits = 8;
 
-        /// <summary>Metres ahead of the cursor the point is that its heading is read from.</summary>
+        /// <summary>Metres north of the cursor the point is that its heading is read from.</summary>
         public const float HeadingArm = 0.5f;
 
         /// <summary>How many directions the reading of a heading is worked out between.</summary>
@@ -205,7 +205,11 @@ namespace Wirenook.WorldSync.Editor
         /// <summary>The receiver's parameter for the cursor's heading; VRChat appends the axis readings.</summary>
         public string YawReading => _prefix + "/Yaw";
 
-        /// <summary>On the wearer's client: the point ahead of the cursor, in the world's axes, on one axis.</summary>
+        /// <summary>
+        /// On the wearer's client: the point due north of the cursor, in
+        /// the cursor's own axes, on one axis. A cursor turned clockwise
+        /// (from above) sees north off to its left, at minus X.
+        /// </summary>
         public string YawAxis(string axis) => YawReading + "_SenderLocalPosition" + axis;
 
         // The cursor's heading as two numbers, each the same angle counted
@@ -309,26 +313,36 @@ namespace Wirenook.WorldSync.Editor
                 _poses.Add(FeaturePrefab.Child(cell, "Slot " + slot).transform);
             }
 
-            // The heading: a point ahead of the cursor, read by a receiver
-            // that sits on the cursor and keeps the world's axes. What it
-            // reads is the way the cursor faces, as a direction.
+            // The heading: a point due north of the cursor, in the world's
+            // axes, read by a receiver that rides the cursor and turns with
+            // it. What it reads is north as the cursor has it, and how far
+            // that lies to the cursor's side is how far the cursor is turned.
+            // It is the arrangement a stage reads the turn of a wrist with,
+            // which works in VRChat. The reverse (a point ahead of the
+            // cursor, read in the world's axes) passed every check here,
+            // and in VRChat things were set down unturned all the same.
             var ahead = _cursor.transform.Find("Ahead");
+            if (ahead != null) UnityEngine.Object.DestroyImmediate(ahead.gameObject);
             var frame = world.transform.Find("Heading Frame");
+            var feel = _cursor.transform.Find("Heading Receiver");
             if (_headings)
             {
-                var point = FeaturePrefab.Child(_cursor, "Ahead");
-                point.transform.localPosition = new Vector3(0f, 0f, HeadingArm);
-                point.transform.localRotation = Quaternion.identity;
-                Sender(point, 0.25f, "yaw");
                 var around = FeaturePrefab.Child(world, "Heading Frame");
                 Follow<VRCPositionConstraint>(around, (_cursor.transform, 1f));
-                Receiver(around, "Heading Receiver", YawReading, "yaw");
+                var stale = around.transform.Find("Heading Receiver");
+                if (stale != null) UnityEngine.Object.DestroyImmediate(stale.gameObject);
+                var north = FeaturePrefab.Child(around, "North");
+                north.transform.localPosition = new Vector3(0f, 0f, HeadingArm);
+                north.transform.localRotation = Quaternion.identity;
+                Sender(north, 0.1f, "yaw");
+                // The cursor is scaled with the avatar and the point north of it is not.
+                Receiver(_cursor, "Heading Receiver", YawReading, "yaw").radius = 2.5f;
             }
             else
             {
                 // One built before, with headings, and now without.
-                if (ahead != null) UnityEngine.Object.DestroyImmediate(ahead.gameObject);
                 if (frame != null) UnityEngine.Object.DestroyImmediate(frame.gameObject);
+                if (feel != null) UnityEngine.Object.DestroyImmediate(feel.gameObject);
             }
         }
 
@@ -358,7 +372,7 @@ namespace Wirenook.WorldSync.Editor
             sender.collisionTags = new List<string> { Tag(reading) };
         }
 
-        private void Receiver(GameObject parent, string name, string parameter, string reading)
+        private VRCContactReceiver Receiver(GameObject parent, string name, string parameter, string reading)
         {
             var holder = FeaturePrefab.Child(parent, name);
             var receiver = FeaturePrefab.Ensure<VRCContactReceiver>(holder);
@@ -371,6 +385,7 @@ namespace Wirenook.WorldSync.Editor
             receiver.receiverType = ContactReceiver.ReceiverType.Constant;
             receiver.parameter = parameter;
             receiver.advancedParameters = ContactReceiver.AdvancedParameter.SenderLocalPosition;
+            return receiver;
         }
 
         /// <summary>
@@ -502,7 +517,8 @@ namespace Wirenook.WorldSync.Editor
                 var radians = degrees * Mathf.Deg2Rad;
                 var clip = fx.Clip(_prefix + " yaw " + degrees.ToString("0.##"), built => built
                     .Parameter(YawFromNorth, north).Parameter(YawFromSouth, south));
-                tree.AddChild(clip, new Vector2(Mathf.Sin(radians), Mathf.Cos(radians)) * HeadingArm);
+                // Where north lies, as a cursor turned this far reads it.
+                tree.AddChild(clip, new Vector2(-Mathf.Sin(radians), Mathf.Cos(radians)) * HeadingArm);
             }
 
             // Only where there is a reading: everyone else's would be a direction of no length.
@@ -696,9 +712,10 @@ namespace Wirenook.WorldSync.Editor
                 }
                 else
                 {
-                    // North if the point ahead is not south of the cursor; otherwise by which side it is on.
+                    // North if the cursor faces anywhere but south (north is not behind it);
+                    // otherwise east if north is off to its left.
                     latch.To(heads[0]).AfterTime(1f).Greater(YawAxis("Z"), -0.00001f);
-                    latch.To(heads[1]).AfterTime(1f).Greater(YawAxis("X"), -0.00001f);
+                    latch.To(heads[1]).AfterTime(1f).Less(YawAxis("X"), 0.00001f);
                     latch.To(heads[2]).AfterTime(1f);
                     foreach (var head in heads) head.To(store).Equal(Pending, slot);
                 }

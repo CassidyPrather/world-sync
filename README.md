@@ -269,9 +269,12 @@ var bus = AnchorBus.Configure(root, "My/Bus", slots: 6, new[] { carryPoint }, he
 ```
 
 A slot then faces the way its carry point faced when it was placed. A
-sender half a metre ahead of the cursor is read by a receiver that rides
-the cursor in the world's axes, so what it reads is the direction the
-cursor faces. An animator has no arctangent, but a blend tree laid out by
+sender half a metre due north of the cursor, held in the world's axes, is
+read by a receiver on the cursor that turns with it, so what it reads is
+north as the cursor sees it: off to its left as it turns clockwise. (The
+reverse, a sender ahead of the cursor read in the world's axes, worked in
+the editor and not in VRChat; this way round is how a stage reads the
+turn of a wrist, which does.) An animator has no arctangent, but a blend tree laid out by
 direction has one: thirty-two clips round a ring, each giving the angle
 for its direction. An angle wraps round somewhere, so each clip gives it
 twice, counted from north and from south, and the placing layer copies
