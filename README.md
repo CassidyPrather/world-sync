@@ -403,7 +403,7 @@ scripts/test.sh                # headless NUnit run of Runtime/Core + Tests
 scripts/build-packages.sh      # VPM .zip + .unitypackage per package -> dist/
 ```
 
-Pre-commit hook: `git config core.hooksPath .githooks`
+Pre-commit hook and git filters: `scripts/setup-git.sh`
 
 Release: bump `version` in the package's `package.json`, commit and push,
 then push a tag named for that version (`v` and the number). CI makes the GitHub release and attaches the `.zip`

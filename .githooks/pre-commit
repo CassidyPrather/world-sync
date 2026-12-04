@@ -1,8 +1,18 @@
 #!/bin/sh
 # Runs the fast checks so nobody has to remember to.
-# Enable once per clone: git config core.hooksPath .githooks
+# Enable once per clone: scripts/setup-git.sh
 set -eu
 cd "$(git rev-parse --show-toplevel)"
 
 scripts/check-meta.sh
 scripts/check-manifests.py
+
+# A scene saved with the build framework's hidden object in it (see
+# SceneSaveTidy). Saving the scene again in the editor takes it out.
+leaked=$(git diff --cached --name-only --diff-filter=ACM -- '*.unity' | while read -r scene; do
+    git show ":$scene" | grep -q 'nadena.dev.ndmf__Activator' && echo "$scene"
+done || true)
+if [ -n "$leaked" ]; then
+    echo "pre-commit: NDMF's hidden activator is in: $leaked" >&2
+    exit 1
+fi

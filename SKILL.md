@@ -21,7 +21,7 @@ VRChat/Unity linking exception in `LICENSE_ADDENDUM`.
 - `ProjectSettings/` — pinned Unity project configuration (`ProjectVersion.txt` names the editor build).
 - `scripts/` — the checks and builds; CI runs these same scripts, nothing else.
 - `.github/workflows/ci-cd.yml` — lint-and-test on push/PR, package publish on release.
-- `.githooks/pre-commit` — the fast checks; opt in with `git config core.hooksPath .githooks`.
+- `.githooks/pre-commit` — the fast checks; opt in with `scripts/setup-git.sh`, which also sets the filter that keeps a setting the editor flips on its own out of `ProjectSettings.asset` diffs. It refuses a scene with NDMF's hidden activator in it; `Assets/DevTools/Editor/SceneSaveTidy.cs` keeps that object out of saved scenes.
 - `Website/index.html` — placeholder package page; unthemed, unpublished, awaiting a future pass.
 - `CREDITS.md` — intake ledger for everything third-party.
 
