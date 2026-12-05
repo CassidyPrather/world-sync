@@ -99,11 +99,15 @@ namespace Wirenook.WorldSync.Editor
         /// <summary>Synced bits the headings of every slot cost together, on a bus that carries them.</summary>
         public const int HeadingBits = 8;
 
-        /// <summary>Metres north of the cursor the point is that its heading is read from.</summary>
+        /// <summary>Metres ahead of the cursor the point is that its heading is read from.</summary>
         public const float HeadingArm = 0.5f;
 
-        /// <summary>How many directions the reading of a heading is worked out between.</summary>
-        public const int HeadingSamples = 32;
+        /// <summary>
+        /// How many bands an eighth of a turn is read in. Within a band the
+        /// heading is taken as in a straight line with the reading, which
+        /// it is to within seven tenths of a degree at eight.
+        /// </summary>
+        public const int BandsPerEighth = 8;
 
         /// <summary>How far a value has to be from what was last read out before it is read out again.</summary>
         public const float ValueDrift = 0.003f;
@@ -206,17 +210,11 @@ namespace Wirenook.WorldSync.Editor
         public string YawReading => _prefix + "/Yaw";
 
         /// <summary>
-        /// On the wearer's client: the point due north of the cursor, in
-        /// the cursor's own axes, on one axis. A cursor turned clockwise
-        /// (from above) sees north off to its left, at minus X.
+        /// On the wearer's client: the point ahead of the cursor, in the
+        /// world's axes, on one axis: <see cref="HeadingArm"/> times the
+        /// sine (X) and cosine (Z) of the cursor's heading.
         /// </summary>
         public string YawAxis(string axis) => YawReading + "_SenderLocalPosition" + axis;
-
-        // The cursor's heading as two numbers, each the same angle counted
-        // from a different place, so that one of them is always far from
-        // where its count wraps round.
-        private string YawFromNorth => _prefix + "/YawNorth";
-        private string YawFromSouth => _prefix + "/YawSouth";
 
         /// <summary>On the wearer's client: the cursor's heading as last latched, in a slot's own terms.</summary>
         public string CursorHeading => _prefix + "/CursorTurn";
@@ -313,36 +311,47 @@ namespace Wirenook.WorldSync.Editor
                 _poses.Add(FeaturePrefab.Child(cell, "Slot " + slot).transform);
             }
 
-            // The heading: a point due north of the cursor, in the world's
-            // axes, read by a receiver that rides the cursor and turns with
-            // it. What it reads is north as the cursor has it, and how far
-            // that lies to the cursor's side is how far the cursor is turned.
-            // It is the arrangement a stage reads the turn of a wrist with,
-            // which works in VRChat. The reverse (a point ahead of the
-            // cursor, read in the world's axes) passed every check here,
-            // and in VRChat things were set down unturned all the same.
-            var ahead = _cursor.transform.Find("Ahead");
-            if (ahead != null) UnityEngine.Object.DestroyImmediate(ahead.gameObject);
+            // The heading: a point half a metre ahead of the cursor, read by
+            // a receiver at the cursor that keeps the world's axes. Both hang
+            // from World, so neither is scaled with the avatar, and the
+            // reading is the same kind the position readings above are: a
+            // sender somewhere, a receiver in the world's axes. The arm the
+            // point stands on turns with the cursor about the vertical only.
+            //
+            // Two earlier rigs (the point on the cursor itself; north read
+            // by a receiver on the cursor) turned the reading into an angle
+            // with a blend tree that animated a parameter, for a driver to
+            // copy. Both passed every check here and set things down
+            // unturned in VRChat. This one has no animated parameter: see
+            // PlaceLayer.
+            foreach (var stale in new[] { _cursor.transform.Find("Ahead"), _cursor.transform.Find("Heading Receiver") })
+                if (stale != null) UnityEngine.Object.DestroyImmediate(stale.gameObject);
             var frame = world.transform.Find("Heading Frame");
-            var feel = _cursor.transform.Find("Heading Receiver");
+            var arm = world.transform.Find("Heading Arm");
             if (_headings)
             {
                 var around = FeaturePrefab.Child(world, "Heading Frame");
                 Follow<VRCPositionConstraint>(around, (_cursor.transform, 1f));
-                var stale = around.transform.Find("Heading Receiver");
-                if (stale != null) UnityEngine.Object.DestroyImmediate(stale.gameObject);
-                var north = FeaturePrefab.Child(around, "North");
-                north.transform.localPosition = new Vector3(0f, 0f, HeadingArm);
-                north.transform.localRotation = Quaternion.identity;
-                Sender(north, 0.1f, "yaw");
-                // The cursor is scaled with the avatar and the point north of it is not.
-                Receiver(_cursor, "Heading Receiver", YawReading, "yaw").radius = 2.5f;
+                var north = around.transform.Find("North");
+                if (north != null) UnityEngine.Object.DestroyImmediate(north.gameObject);
+                Receiver(around, "Heading Receiver", YawReading, "yaw");
+
+                var turning = FeaturePrefab.Child(world, "Heading Arm");
+                Follow<VRCPositionConstraint>(turning, (_cursor.transform, 1f));
+                var yaw = Follow<VRCRotationConstraint>(turning, (_cursor.transform, 1f));
+                yaw.AffectsRotationX = false;
+                yaw.AffectsRotationY = true;
+                yaw.AffectsRotationZ = false;
+                var ahead = FeaturePrefab.Child(turning, "Ahead");
+                ahead.transform.localPosition = new Vector3(0f, 0f, HeadingArm);
+                ahead.transform.localRotation = Quaternion.identity;
+                Sender(ahead, 0.1f, "yaw");
             }
             else
             {
                 // One built before, with headings, and now without.
                 if (frame != null) UnityEngine.Object.DestroyImmediate(frame.gameObject);
-                if (feel != null) UnityEngine.Object.DestroyImmediate(feel.gameObject);
+                if (arm != null) UnityEngine.Object.DestroyImmediate(arm.gameObject);
             }
         }
 
@@ -430,9 +439,8 @@ namespace Wirenook.WorldSync.Editor
 
             if (HasHeadings)
             {
-                fx.Float(SentHeading).Float(YawAxis("X")).Float(YawAxis("Z")).Float(YawFromNorth).Float(YawFromSouth).Float(CursorHeading);
+                fx.Float(SentHeading).Float(YawAxis("X")).Float(YawAxis("Z")).Float(CursorHeading);
                 for (var slot = 1; slot <= _slots; slot++) fx.Float(Heading(slot));
-                YawLayer(fx);
             }
 
             DecodeLayer(fx);
@@ -489,44 +497,124 @@ namespace Wirenook.WorldSync.Editor
         public static float HeadingOf(float degrees) => Mathf.DeltaAngle(0f, degrees) / 180f;
 
         /// <summary>
-        /// The wearer's client works out which way the cursor faces, all
-        /// the time: the reading is a direction, and an animator has no
-        /// arctangent, but a blend tree laid out by direction has. Each of
-        /// its clips stands at one direction and says that direction's
-        /// angle; between two of them the tree gives the angle between.
-        ///
-        /// An angle wraps round somewhere, and between the two clips either
-        /// side of the wrap the tree would give nonsense. So every clip says
-        /// its angle twice, once counted from north and once from south,
-        /// and whoever reads the pair (<see cref="PlaceLayer"/>) takes the
-        /// one whose wrap is on the far side.
+        /// One band of headings: while the reading on <see cref="Axis"/> is
+        /// between <see cref="From"/> and <see cref="To"/> (and the other
+        /// axis is on the side <see cref="Side"/> says), the heading runs in
+        /// a straight line from <see cref="FromHeading"/> to
+        /// <see cref="ToHeading"/>. An open end has no bound on that side.
         /// </summary>
-        private void YawLayer(ControllerBuilder fx)
+        public readonly struct HeadingBand
         {
-            var tree = new BlendTree
+            public readonly string Name;
+            public readonly string Axis;
+            public readonly float From, To, FromHeading, ToHeading;
+            public readonly bool OpenBelow, OpenAbove;
+
+            /// <summary>The other axis: "Z" or "X", above (+1) or below (-1) <see cref="Beyond"/>.</summary>
+            public readonly string SideAxis;
+            public readonly int Side;
+            public readonly float Beyond;
+
+            public HeadingBand(string name, string axis, float from, float to, float fromHeading, float toHeading, bool openBelow,
+                bool openAbove, string sideAxis, int side, float beyond)
             {
-                name = _prefix + " yaw", blendType = BlendTreeType.FreeformDirectional2D,
-                blendParameter = YawAxis("X"), blendParameterY = YawAxis("Z"), hideFlags = HideFlags.HideInHierarchy,
-            };
-            AssetDatabase.AddObjectToAsset(tree, fx.Controller);
-            for (var sample = 0; sample < HeadingSamples; sample++)
-            {
-                var degrees = -180f + 360f * (sample + 1) / HeadingSamples;
-                var north = degrees / 180f;
-                var south = Mathf.DeltaAngle(180f, degrees) / 180f;
-                var radians = degrees * Mathf.Deg2Rad;
-                var clip = fx.Clip(_prefix + " yaw " + degrees.ToString("0.##"), built => built
-                    .Parameter(YawFromNorth, north).Parameter(YawFromSouth, south));
-                // Where north lies, as a cursor turned this far reads it.
-                tree.AddChild(clip, new Vector2(-Mathf.Sin(radians), Mathf.Cos(radians)) * HeadingArm);
+                Name = name;
+                Axis = axis;
+                From = from;
+                To = to;
+                FromHeading = fromHeading;
+                ToHeading = toHeading;
+                OpenBelow = openBelow;
+                OpenAbove = openAbove;
+                SideAxis = sideAxis;
+                Side = side;
+                Beyond = beyond;
             }
 
-            // Only where there is a reading: everyone else's would be a direction of no length.
-            var layer = fx.Layer(_prefix + " Yaw");
-            var blind = layer.State("Blind");
-            var reading = layer.State("Reading", tree);
-            blind.To(reading).IfTrue("IsLocal");
-            reading.To(blind).IfFalse("IsLocal");
+            /// <summary>Whether a reading falls in this band; the first band that takes a reading is the one used.</summary>
+            public bool Takes(float x, float z)
+            {
+                var along = Axis == "X" ? x : z;
+                var across = SideAxis == "X" ? x : z;
+                return (Side > 0 ? across > Beyond : across < Beyond) &&
+                       (OpenBelow || along > From - HeadingEdge) && (OpenAbove || along < To);
+            }
+
+            /// <summary>The heading a reading in this band is copied as, -1 to 1.</summary>
+            public float Heading(float x, float z)
+            {
+                var along = Axis == "X" ? x : z;
+                return FromHeading + (along - From) / (To - From) * (ToHeading - FromHeading);
+            }
+        }
+
+        /// <summary>How far each band reaches below its lower edge, so that a reading exactly on an edge is taken by one of the two.</summary>
+        private const float HeadingEdge = 1e-5f;
+
+        /// <summary>
+        /// The bands the heading is read in, in the order they are tried.
+        /// An animator has no arctangent, and a blend tree that does one
+        /// for a driver to copy did not work in VRChat, so the heading is
+        /// read the way the position is: a transition picks a band by the
+        /// reading's value, and a driver copies the reading across with
+        /// its range converted.
+        ///
+        /// The reading is <see cref="HeadingArm"/> times (sine, cosine) of
+        /// the heading. Within an eighth of a turn either side of north,
+        /// the heading is the arcsine of X and close to a straight line in
+        /// it; likewise of Z either side of east and west, and of X either
+        /// side of south. North and south are tried first and reach a
+        /// little past the diagonal (to nine tenths of it on Z), so a
+        /// reading a little short of the arm's length still lands in one
+        /// of them; east and west take the rest by which side X is on.
+        /// </summary>
+        public static IReadOnlyList<HeadingBand> HeadingBands()
+        {
+            var bands = new List<HeadingBand>();
+            var diagonal = HeadingArm * Mathf.Sqrt(0.5f);
+            var beyond = 0.9f * diagonal;
+            var step = 90f / BandsPerEighth;
+            float At(float degrees) => HeadingArm * Mathf.Sin(degrees * Mathf.Deg2Rad);
+
+            for (var band = 0; band < BandsPerEighth; band++)
+            {
+                // Degrees from the middle of the quarter, -45 to 45.
+                var low = -45f + step * band;
+                var high = low + step;
+                var openBelow = band == 0;
+                var openAbove = band == BandsPerEighth - 1;
+                bands.Add(new HeadingBand("North " + band, "X", At(low), At(high), low / 180f, high / 180f,
+                    openBelow, openAbove, "Z", 1, beyond));
+            }
+
+            for (var band = 0; band < BandsPerEighth; band++)
+            {
+                var low = -45f + step * band;
+                var high = low + step;
+                // Facing south, X runs the other way and the count wraps at X = 0.
+                var east = low >= 0f;
+                float South(float degrees) => (east ? 180f - degrees : -180f - degrees) / 180f;
+                bands.Add(new HeadingBand("South " + band, "X", At(low), At(high), South(low), South(high),
+                    band == 0, band == BandsPerEighth - 1, "Z", -1, -beyond));
+            }
+
+            for (var band = 0; band < BandsPerEighth; band++)
+            {
+                var low = -45f + step * band;
+                var high = low + step;
+                bands.Add(new HeadingBand("East " + band, "Z", At(low), At(high), (90f - low) / 180f, (90f - high) / 180f,
+                    band == 0, band == BandsPerEighth - 1, "X", 1, 0f));
+            }
+
+            for (var band = 0; band < BandsPerEighth; band++)
+            {
+                var low = -45f + step * band;
+                var high = low + step;
+                bands.Add(new HeadingBand("West " + band, "Z", At(low), At(high), (-90f + low) / 180f, (-90f + high) / 180f,
+                    band == 0, band == BandsPerEighth - 1, "X", -1, 0f));
+            }
+
+            return bands;
         }
 
         /// <summary>Moves the cursor's cell and every slot from their parameters, on every client.</summary>
@@ -626,25 +714,38 @@ namespace Wirenook.WorldSync.Editor
             clearing.To(idle).IfFalse(clear);
 
             // The heading, latched after the position while the cursor is
-            // still held: whichever of the two counts of the angle wraps
-            // round on the far side is the one copied, into a slot's terms.
-            // Shared by every slot; each goes on to its own store by its number.
-            StateBuilder[] heads = null;
+            // still held. Every slot's latch goes on to one state that
+            // reads it; that picks a band by the reading (HeadingBands) and
+            // the band's state copies the reading across, converted to a
+            // heading. Then one state more, which each slot leaves for its
+            // own store by its number. A reading in no band (none at all)
+            // is no turn.
+            StateBuilder reading = null;
+            StateBuilder headed = null;
             if (HasHeadings)
             {
-                VRC_AvatarParameterDriver.Parameter Ranged(string source, float low, float high, float toLow, float toHigh) =>
-                    new VRC_AvatarParameterDriver.Parameter
+                reading = layer.State("Heading", Ride(0, true));
+                headed = layer.State("Headed", Ride(0, true));
+                foreach (var band in HeadingBands())
+                {
+                    var state = layer.State("Heading " + band.Name, Ride(0, true));
+                    state.Behaviour<VRCAvatarParameterDriver>(driver => Drive(driver, new VRC_AvatarParameterDriver.Parameter
                     {
-                        type = VRC_AvatarParameterDriver.ChangeType.Copy, source = source, name = CursorHeading,
-                        convertRange = true, sourceMin = low, sourceMax = high, destMin = toLow, destMax = toHigh,
-                    };
-                var north = layer.State("Heading North", Ride(0, true));
-                north.Behaviour<VRCAvatarParameterDriver>(driver => Drive(driver, Copy(YawFromNorth, CursorHeading)));
-                var east = layer.State("Heading South-East", Ride(0, true));
-                east.Behaviour<VRCAvatarParameterDriver>(driver => Drive(driver, Ranged(YawFromSouth, -0.5f, 0f, 0.5f, 1f)));
-                var west = layer.State("Heading South-West", Ride(0, true));
-                west.Behaviour<VRCAvatarParameterDriver>(driver => Drive(driver, Ranged(YawFromSouth, 0f, 0.5f, -1f, -0.5f)));
-                heads = new[] { north, east, west };
+                        type = VRC_AvatarParameterDriver.ChangeType.Copy, source = YawAxis(band.Axis), name = CursorHeading,
+                        convertRange = true, sourceMin = band.From, sourceMax = band.To, destMin = band.FromHeading, destMax = band.ToHeading,
+                    }));
+                    var into = reading.To(state);
+                    if (band.Side > 0) into.Greater(YawAxis(band.SideAxis), band.Beyond);
+                    else into.Less(YawAxis(band.SideAxis), band.Beyond);
+                    if (!band.OpenBelow) into.Greater(YawAxis(band.Axis), band.From - HeadingEdge);
+                    if (!band.OpenAbove) into.Less(YawAxis(band.Axis), band.To);
+                    state.To(headed).AfterTime(0f);
+                }
+
+                var none = layer.State("Heading None", Ride(0, true));
+                none.Behaviour<VRCAvatarParameterDriver>(driver => Drive(driver, Set(CursorHeading, 0f)));
+                reading.To(none).AfterTime(0f);
+                none.To(headed).AfterTime(0f);
             }
 
             // The choice is remembered at once: a menu button is only down
@@ -706,18 +807,14 @@ namespace Wirenook.WorldSync.Editor
                 chosen.To(aim).Equal(Pending, slot);
                 aim.To(measure).AfterTime(1f);
                 measure.To(latch).AfterTime(1f);
-                if (heads == null)
+                if (reading == null)
                 {
                     latch.To(store).AfterTime(1f);
                 }
                 else
                 {
-                    // North if the cursor faces anywhere but south (north is not behind it);
-                    // otherwise east if north is off to its left.
-                    latch.To(heads[0]).AfterTime(1f).Greater(YawAxis("Z"), -0.00001f);
-                    latch.To(heads[1]).AfterTime(1f).Less(YawAxis("X"), 0.00001f);
-                    latch.To(heads[2]).AfterTime(1f);
-                    foreach (var head in heads) head.To(store).Equal(Pending, slot);
+                    latch.To(reading).AfterTime(1f);
+                    headed.To(store).Equal(Pending, slot);
                 }
 
                 store.To(done).AfterTime(0f);
@@ -923,8 +1020,6 @@ namespace Wirenook.WorldSync.Editor
             {
                 yield return Synced(SentHeading, ParameterSyncType.Float, 0f);
                 foreach (var axis in Axes) yield return AnimatorOnly(YawAxis(axis), 0f);
-                yield return AnimatorOnly(YawFromNorth, 0f);
-                yield return AnimatorOnly(YawFromSouth, 0f);
                 yield return AnimatorOnly(CursorHeading, 0f);
                 for (var slot = 1; slot <= _slots; slot++) yield return Kept(Heading(slot), ParameterSyncType.Float, 0f);
             }

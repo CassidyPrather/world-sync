@@ -78,6 +78,7 @@ namespace Wirenook.WorldSync.Editor
             if (prefab == null || controller == null) return "FAILED\n  missing " + prefabPath + " or " + controllerPath;
 
             Wiring(prefab, grid, problems);
+            if (controller.parameters.Any(parameter => parameter.name == prefix + "/TxTurn")) text.AppendLine(Bands(problems));
 
             // Three axes each off by up to the resolution, plus single
             // precision at half a kilometre.
@@ -352,9 +353,9 @@ namespace Wirenook.WorldSync.Editor
 
                     if (_types.ContainsKey(Bus + "/Yaw_SenderLocalPositionX"))
                     {
-                        // The point north of the cursor, in the cursor's own axes.
+                        // The point ahead of the cursor, in the world's axes.
                         var radians = CursorYaw * Mathf.Deg2Rad;
-                        Animator.SetFloat(Bus + "/Yaw_SenderLocalPositionX", -Mathf.Sin(radians) * AnchorBus.HeadingArm);
+                        Animator.SetFloat(Bus + "/Yaw_SenderLocalPositionX", Mathf.Sin(radians) * AnchorBus.HeadingArm);
                         Animator.SetFloat(Bus + "/Yaw_SenderLocalPositionZ", Mathf.Cos(radians) * AnchorBus.HeadingArm);
                     }
                 }
@@ -487,34 +488,83 @@ namespace Wirenook.WorldSync.Editor
                 if (contact.radius > 3f) problems.Add(contact.name + " is larger than VRChat allows a contact to be.");
             }
 
-            // A bus that carries headings has a third sender there, due north of the cursor, and its receiver on the cursor.
+            // A bus that carries headings has a third pair there: a receiver
+            // at the cursor in the world's axes, and a sender ahead of the
+            // cursor on an arm that turns with it about the vertical.
             var heading = world.Find("Heading Frame") != null;
-            if (busContacts.OfType<VRCContactReceiver>().Count() != 2 || busContacts.OfType<VRCContactSender>().Count() != (heading ? 3 : 2))
-                problems.Add("The bus needs exactly two receivers and " + (heading ? "three" : "two") + " senders under World.");
+            var pairs = heading ? 3 : 2;
+            if (busContacts.OfType<VRCContactReceiver>().Count() != pairs || busContacts.OfType<VRCContactSender>().Count() != pairs)
+                problems.Add("The bus needs exactly " + pairs + " receivers and " + pairs + " senders under World.");
             if (heading)
             {
                 var cursor = Find(prefab, "Cursor");
-                var around = Find(prefab, "Heading Frame").GetComponent<VRCPositionConstraint>();
-                if (around == null || around.Sources.Count != 1 || around.Sources[0].SourceTransform != cursor)
-                    problems.Add("The point a heading is read from has to ride the cursor by a position constraint, keeping the world's axes.");
-                var north = Find(prefab, "Heading Frame").Find("North");
-                if (north == null) throw new InvalidOperationException("The heading frame has no point north of the cursor.");
-                var sender = north.GetComponent<VRCContactSender>();
-                if (sender == null || !sender.localOnly || north.parent != Find(prefab, "Heading Frame") ||
-                    Mathf.Abs(north.localPosition.z - AnchorBus.HeadingArm) > 1e-4f || Mathf.Abs(north.localPosition.x) > 1e-4f ||
-                    Mathf.Abs(north.localPosition.y) > 1e-4f)
-                    problems.Add("The point a heading is read from has to be a local sender due north of the cursor, in the world's axes.");
-                var feel = cursor.Find("Heading Receiver")?.GetComponent<VRCContactReceiver>();
+                var headingFrame = Find(prefab, "Heading Frame");
+                var around = headingFrame.GetComponent<VRCPositionConstraint>();
+                if (around == null || around.Sources.Count != 1 || around.Sources[0].SourceTransform != cursor || headingFrame.parent != world)
+                    problems.Add("The heading's receiver has to ride the cursor by a position constraint, under World, keeping the world's axes.");
+                var feel = headingFrame.Find("Heading Receiver")?.GetComponent<VRCContactReceiver>();
                 if (feel == null || !feel.localOnly || feel.radius > 3f || feel.transform.localPosition != Vector3.zero ||
                     feel.transform.localRotation != Quaternion.identity)
-                    problems.Add("The heading's receiver has to sit on the cursor, turning with it.");
-                if (cursor.Find("Ahead") != null) problems.Add("The cursor still carries the sender of the old heading rig.");
+                    problems.Add("The heading's receiver has to sit at the heading headingFrame's middle, unturned.");
+
+                var arm = Find(prefab, "Heading Arm");
+                var follow = arm.GetComponent<VRCPositionConstraint>();
+                var turn = arm.GetComponent<VRCRotationConstraint>();
+                if (arm.parent != world || follow == null || follow.Sources.Count != 1 || follow.Sources[0].SourceTransform != cursor ||
+                    turn == null || turn.Sources.Count != 1 || turn.Sources[0].SourceTransform != cursor ||
+                    turn.AffectsRotationX || !turn.AffectsRotationY || turn.AffectsRotationZ)
+                    problems.Add("The heading's arm has to hang from World and follow the cursor, turning with it about the vertical only.");
+                var ahead = arm.Find("Ahead");
+                var sender = ahead != null ? ahead.GetComponent<VRCContactSender>() : null;
+                if (sender == null || !sender.localOnly || (ahead.localPosition - new Vector3(0f, 0f, AnchorBus.HeadingArm)).magnitude > 1e-4f)
+                    problems.Add("The point a heading is read from has to be a local sender " + AnchorBus.HeadingArm + " m ahead on the arm.");
+                if (cursor.Find("Ahead") != null || cursor.Find("Heading Receiver") != null || headingFrame.Find("North") != null)
+                    problems.Add("The rig still carries a contact of an older heading rig.");
             }
 
             // The farthest a reading can be from its receiver has to be within
             // the two spheres' combined radii, or the contact never fires.
             Reach(prefab, "Coarse Receiver", "Coarse Proxy", WorldGrid.CoarseReach * Mathf.Sqrt(3f), problems);
             Reach(prefab, "Fine Receiver", "Fine Proxy", WorldGrid.FineReach * Mathf.Sqrt(3f), problems);
+        }
+
+        /// <summary>
+        /// The bands a heading is read in, against every heading a tenth of
+        /// a degree apart, at the arm's length and at a reading a twentieth
+        /// short of it and past it: each reading is taken by some band, and
+        /// the heading copied is close to the one it was read from.
+        /// </summary>
+        /// <returns>The worst error at each length.</returns>
+        public static string Bands(List<string> problems)
+        {
+            var bands = AnchorBus.HeadingBands();
+            var text = new StringBuilder("heading bands:");
+            foreach (var length in new[] { 1f, 0.95f, 1.05f })
+            {
+                var worst = 0f;
+                for (var tenth = -1800; tenth < 1800; tenth++)
+                {
+                    var degrees = tenth / 10f;
+                    var radians = degrees * Mathf.Deg2Rad;
+                    var x = Mathf.Sin(radians) * AnchorBus.HeadingArm * length;
+                    var z = Mathf.Cos(radians) * AnchorBus.HeadingArm * length;
+                    var taken = bands.FirstOrDefault(band => band.Takes(x, z));
+                    if (taken.Name == null)
+                    {
+                        problems.Add("No band takes a heading of " + degrees + " degrees at " + length + " of the arm.");
+                        continue;
+                    }
+
+                    worst = Mathf.Max(worst, Mathf.Abs(Mathf.DeltaAngle(taken.Heading(x, z) * 180f, degrees)));
+                }
+
+                text.Append(" " + length.ToString("0.00") + " of the arm, worst " + worst.ToString("0.00") + "°;");
+                // A reading of the arm's own length is what the rig gives (a synced heading is in steps of 1.4°); the others are slack.
+                var allowed = length == 1f ? 1f : 4f;
+                if (worst > allowed) problems.Add("The heading bands are " + worst + " degrees out at " + length + " of the arm.");
+            }
+
+            return text.ToString();
         }
 
         private static void Weight(GameObject prefab, string name, float expected, List<string> problems)
