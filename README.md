@@ -21,6 +21,9 @@ newer, [Modular Avatar](https://modular-avatar.nadena.dev/) and
 - **`AimedCarry`**: a carry point that is aimed. Give it to an anchor in
   place of a point in front of the wearer and the prop is put down where a
   hand points. See [Aiming](#aiming).
+- **`Placer`** and **`PlacerRay`**: setting any number of things down with
+  two hands, on one bus, with a hologram of the thing in hand. See
+  [Setting things down](#setting-things-down-the-placer).
 
 ```csharp
 SyncedAnchor.Prepare();                          // once, before editing prefabs
@@ -268,17 +271,23 @@ A bus can also keep which way each slot faces, about the vertical:
 var bus = AnchorBus.Configure(root, "My/Bus", slots: 6, new[] { carryPoint }, headings: true);
 ```
 
-A slot then faces the way its carry point faced when it was placed. A
-sender half a metre due north of the cursor, held in the world's axes, is
-read by a receiver on the cursor that turns with it, so what it reads is
-north as the cursor sees it: off to its left as it turns clockwise. (The
-reverse, a sender ahead of the cursor read in the world's axes, worked in
-the editor and not in VRChat; this way round is how a stage reads the
-turn of a wrist, which does.) An animator has no arctangent, but a blend tree laid out by
-direction has one: thirty-two clips round a ring, each giving the angle
-for its direction. An angle wraps round somewhere, so each clip gives it
-twice, counted from north and from south, and the placing layer copies
-whichever count has its wrap on the far side.
+A slot then faces the way its carry point faced when it was placed. An
+arm half a metre long stands on the cursor, turned with it about the
+vertical and about nothing else, and a sender at its end is read by a
+receiver that keeps the world's axes: what it reads is the arm's end in
+the world, which is the heading's sine and cosine. An animator has no
+arctangent, so the heading is read as the position is. A transition
+picks one of 32 bands by the reading's value (an eighth of a turn either
+side of north, south, east and west, in eight bands each), and a
+parameter driver copies the reading across into the heading with its
+range converted. Within a band the heading is near enough a straight line
+in the reading, to within seven tenths of a degree.
+
+(Two earlier rigs turned the reading into an angle with a blend tree
+that animated a parameter, for a driver to copy. Both passed every check
+in the editor and set things down unturned in VRChat. This one animates
+no parameter at all. It is new, and as of this writing has not yet been
+seen working in VRChat.)
 
 The heading rides the channel with the slot, as a value does: eight
 synced bits for every slot's heading together, in steps of about a
@@ -287,15 +296,14 @@ from that number, through a blend tree of nine quaternions an eighth of a
 turn apart. So everyone sees the same heading, and a late arrival has it
 with the slot's place.
 
-What it costs, beyond the eight bits: one local-only contact pair, one
-constraint, and a few hundred states' worth of clips in the animator. It
+What it costs, beyond the eight bits: one local-only contact pair, three
+constraints, and a state and a driver for each band in the animator. It
 leans on what the places lean on, and on one thing more: that a
 receiver's `_SenderLocalPosition` is measured in the receiver's own axes
 when the receiver keeps the world's.
 
-Used by the game master's kit of
-[adventure-tools](https://github.com/CassidyPrather/adventure-tools),
-where a thing faces the way the wearer turns it as they set it down.
+Used by every placer ([below](#setting-things-down-the-placer)), where a
+thing faces the way the wearer turns it as they set it down.
 
 ### Compared with earlier approaches
 
@@ -308,6 +316,73 @@ one receiver and sends whole values at once: fewer parts and no protocol,
 at the price of more synced bits (66 against roughly 14 for Juzo's).
 Both are MIT-licensed and were read for reference; no code or assets are
 taken from either.
+
+## Setting things down: the placer
+
+`Placer` is the whole of putting things down in the world with a bus
+under it, so that every feature that leaves things standing works the
+same way and the work of one is the work of all. The game master's stage
+in [adventure-tools](https://github.com/CassidyPrather/adventure-tools),
+the shape collector in
+[party-tricks](https://github.com/CassidyPrather/party-tricks) and the
+hot spring of the wirenook bot are all placers.
+
+A thing is put down in four steps, all on the wearer's client:
+
+1. **Aim.** The menu names the thing. The wearer alone sees it, as a
+   hologram, riding the spot a ray points at (or a step in front when it
+   points at nothing), and a mark on the ground shows where it will stand
+   and which way it will face.
+2. **Press.** A red button floats over the wrist of the pointing hand,
+   for the wearer alone and only in VR. Pushing the other hand into it
+   sets the thing down. "Set down" in the menu does too, for a wearer at a
+   desk.
+3. **Air.** The bus measures the spot and the heading and reads them out
+   ahead of its round.
+4. **Show.** Only then is the thing switched on for everyone, so nobody
+   is ever shown it where it used to stand.
+
+Turning the pointing hand over turns the thing (thumb up, it faces the
+wearer; a quarter turn of the wrist is half a turn of the thing), and a
+dial in the menu turns it on top of that, for a wearer whose hand does
+not turn.
+
+```csharp
+Placer.Prepare();                                     // once, before editing prefabs
+var ray = PlacerRay.Configure(root, "My/Placer");     // the hand in VR, the head at a desk
+var placer = Placer.Configure(root, ray, new PlacerOptions { Prefix = "My/Placer", Dial = true, MenuSet = true },
+    new PlacerPlan("Tent"), new PlacerPlan("Fire"));
+placer.Hold(tentBone, placer["Tent"], Vector3.zero);  // the feature's own bones ride its things
+placer.Reach(skin);                                   // drawn wherever they are; the thing in hand a hologram
+placer.BuildShapes(meshPath);                         // the mark and the button
+placer.AddLayers(fx);
+ray.AddLayers(fx, placer);
+// then show each thing while thing.Placed && thing.On, to whom you like
+```
+
+What it costs, besides the bus: one synced bit for each thing (whether
+it is on show), one raycast, and a handful of constraints and local-only
+contacts. Whether a thing is being aimed is nobody else's business and
+is not synced.
+
+- **Who sees what** is up to the feature. Everything the placer decides
+  is in plain parameters (`thing.On`, `thing.Placed`, `placer.Aim`,
+  `placer.Arming`), so the stage can put a game master's audiences on
+  top, and the shape collector its open and closed course.
+- **Holograms.** A thing only the wearer can see yet is drawn as a
+  spectre by the avatar's toon shader (`_WirenookHologram` in
+  net.wirenook.assets). On a mesh that holds several things, each
+  vertex is tagged with the thing it belongs to, so the one in hand is
+  a hologram while the rest are drawn as they are. A renderer drawn with
+  another shader can swap in a spectral material instead, as the hot
+  spring does. Android and iOS have no such shader, so there the thing is
+  drawn solid.
+- **The mark and the button** cost no material slot: the wearer alone
+  sees them, about their own hands, so the build merges them into the
+  avatar's own mesh.
+- **Aiming with something else.** `PlacerRay` is a world-only raycast
+  of its own. A feature that already has a ray hands that in instead
+  (`IPlacerAim`), as the game master's pointer does.
 
 ## What has and has not been checked
 
@@ -345,6 +420,12 @@ Checked in the editor (`Tools > Wirenook > World Sync > Verify`):
   one turn of 14.3 s and a changed value in 1.0 s; with updates only
   once a second, fifteen slots do not all arrive, which the check
   reports and does not require.
+- **The placer**, by the features built on it. The game master's check
+  (adventure-tools) plays setting a thing down with the button and from
+  the menu, turning it, clearing, and who sees the mark, the button and
+  the hologram (the wearer in VR alone; the button not at a desk). The
+  shape collector's checks its bus as above, that every one of its six
+  things is tagged for a hologram, and its game.
 
 Not checked, because it only runs in the VRChat client:
 

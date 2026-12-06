@@ -310,6 +310,8 @@ namespace Wirenook.WorldSync.Editor
                     _types = controller.parameters.ToDictionary(parameter => parameter.name, parameter => parameter.type);
                     // VRChat sets its own parameters whatever type the controller gives them.
                     if (_types.ContainsKey("IsLocal")) Write("IsLocal", local ? 1f : 0f);
+                    // The wearer is in VR unless a check says otherwise; every client is told the wearer's.
+                    if (_types.ContainsKey("VRMode")) Write("VRMode", 1f);
                     foreach (var layer in controller.layers)
                     {
                         _states.Add(layer.stateMachine.states.ToDictionary(
@@ -325,6 +327,15 @@ namespace Wirenook.WorldSync.Editor
                     UnityEngine.Object.DestroyImmediate(_instance);
                     throw;
                 }
+            }
+
+            /// <summary>The name of the state a layer is in; null for a layer the controller does not have.</summary>
+            public string State(string layer)
+            {
+                var index = Animator.GetLayerIndex(layer);
+                if (index < 0) return null;
+                var hash = Animator.GetCurrentAnimatorStateInfo(index).fullPathHash;
+                return _states[index].TryGetValue(hash, out var state) ? state.name : null;
             }
 
             public Transform Pose(int slot)
