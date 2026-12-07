@@ -271,7 +271,7 @@ namespace Wirenook.WorldSync.Editor
 
         private readonly GameObject _root;
         private readonly List<PlacerThing> _things = new List<PlacerThing>();
-        private readonly List<(Transform bone, PlacerThing thing)> _held = new List<(Transform, PlacerThing)>();
+        private readonly List<(Transform bone, PlacerThing thing, bool upright)> _held = new List<(Transform, PlacerThing, bool)>();
         private readonly List<SkinnedMeshRenderer> _shared = new List<SkinnedMeshRenderer>();
         private readonly List<(Renderer renderer, PlacerThing thing)> _whole = new List<(Renderer, PlacerThing)>();
         private GameObject _holder;
@@ -352,8 +352,25 @@ namespace Wirenook.WorldSync.Editor
             // origin. The object they are measured from rests at next to no
             // size, which makes them a speck until there is something to
             // show (KeepDrawn).
+            //
+            // That is what the avatar is measured as, by the SDK and by a
+            // client as it loads. Once it is running, a constraint holds
+            // the object at its whole size on every client, whatever is or
+            // is not on show. It has to: a client does not let an avatar's
+            // animator move anything while none of the avatar's renderers
+            // is in its view, and a renderer whose bounds are a speck at
+            // the world's origin is in nobody's. Left to the animator to
+            // grow them, the bounds stayed a speck for anyone not facing
+            // the wearer (or the origin), and with them every slot stayed
+            // where it rests: someone who loaded the avatar late was shown
+            // nothing until they happened to look the right way. Bounds
+            // that hold the whole range hold the viewer, so the animator
+            // always runs and things are where they stand.
             _extent = FeaturePrefab.Child(world.gameObject, "Extent").transform;
             _extent.localScale = Vector3.one * AtRest;
+            var grown = Constrain<VRCScaleConstraint>(_extent.gameObject);
+            grown.AddSource(new VRCConstraintSource { SourceTransform = world, Weight = 1f });
+            grown.ScaleOffset = Vector3.one;
 
             // Which way a thing being aimed faces: the way the wearer does,
             // and then turned by the wrist (or a dial). Kept in the world's
@@ -516,12 +533,36 @@ namespace Wirenook.WorldSync.Editor
         }
 
         /// <summary>Holds a bone of the feature's own on a thing, <paramref name="offset"/> from where it stands, in its own axes.</summary>
-        public void Hold(Transform bone, PlacerThing thing, Vector3 offset)
+        /// <param name="upright">
+        /// The bone goes where the thing goes and does not turn with it: it
+        /// keeps the world's axes. For a thing with no front (a post), and
+        /// above all for one whose mesh is hung between two things, which
+        /// only lies straight between them while both ends are turned
+        /// alike. The offset is then in the world's axes too.
+        /// </param>
+        public void Hold(Transform bone, PlacerThing thing, Vector3 offset, bool upright = false)
         {
-            var constraint = Constrain<VRCParentConstraint>(bone.gameObject);
-            constraint.AddSource(new VRCConstraintSource { SourceTransform = thing.Pose, Weight = 1f, ParentPositionOffset = offset });
-            constraint.AddSource(new VRCConstraintSource { SourceTransform = Bus.Cursor, Weight = 0f, ParentPositionOffset = offset });
-            _held.Add((bone, thing));
+            _held.RemoveAll(held => held.bone == bone);
+            _held.Add((bone, thing, upright));
+            if (!upright)
+            {
+                foreach (var stale in new VRCConstraintBase[] { bone.GetComponent<VRCPositionConstraint>(), bone.GetComponent<VRCRotationConstraint>() })
+                    if (stale != null) UnityEngine.Object.DestroyImmediate(stale);
+                var constraint = Constrain<VRCParentConstraint>(bone.gameObject);
+                constraint.AddSource(new VRCConstraintSource { SourceTransform = thing.Pose, Weight = 1f, ParentPositionOffset = offset });
+                constraint.AddSource(new VRCConstraintSource { SourceTransform = Bus.Cursor, Weight = 0f, ParentPositionOffset = offset });
+                return;
+            }
+
+            var whole = bone.GetComponent<VRCParentConstraint>();
+            if (whole != null) UnityEngine.Object.DestroyImmediate(whole);
+            var place = Constrain<VRCPositionConstraint>(bone.gameObject);
+            place.AddSource(new VRCConstraintSource { SourceTransform = thing.Pose, Weight = 1f });
+            place.AddSource(new VRCConstraintSource { SourceTransform = Bus.Cursor, Weight = 0f });
+            place.PositionOffset = offset;
+            // The bus's World: at the world's origin, in the world's axes, on every client.
+            Constrain<VRCRotationConstraint>(bone.gameObject)
+                .AddSource(new VRCConstraintSource { SourceTransform = Bus.Pose(1).parent.parent, Weight = 1f });
         }
 
         /// <summary>
@@ -557,7 +598,7 @@ namespace Wirenook.WorldSync.Editor
         /// </summary>
         public void Hologram(SkinnedMeshRenderer renderer, string copyPath = null)
         {
-            var things = _held.GroupBy(held => held.bone).ToDictionary(group => group.Key, group => group.First().thing.Slot);
+            var things = _held.ToDictionary(held => held.bone, held => held.thing.Slot);
             Wirenook.Assets.Editor.Hologram.Tag(renderer, bone => things.TryGetValue(bone, out var slot) ? slot : 0, copyPath);
             if (!_shared.Contains(renderer)) _shared.Add(renderer);
         }
@@ -668,7 +709,11 @@ namespace Wirenook.WorldSync.Editor
             fx.Layer(Options.Layers + " Extent").State("None", fx.Clip(Lower + " extent none", clip =>
                 PopToggle.Scale(clip, extentPath, AnimationCurve.Constant(0f, 1f / 60f, AtRest))));
 
-            Bus.AddLayers(fx, Place, Clear, Air, _things.Select(thing => thing.AtFeet ? 1 : 0).ToArray());
+            // The round reads out what is on show and passes over the rest, so
+            // someone who loads the avatar late waits a second for each thing
+            // that is out and not for every thing there could be.
+            Bus.AddLayers(fx, Place, Clear, Air, _things.Select(thing => thing.AtFeet ? 1 : 0).ToArray(),
+                _things.Select(thing => thing.On).ToArray());
 
             // Where a thing is carried: on the spot the ray has met, or a step in front.
             var carryPath = FeaturePrefab.PathTo(_root, _carry);
@@ -707,20 +752,38 @@ namespace Wirenook.WorldSync.Editor
             keeping.To(clearing).IfTrue("IsLocal").IfTrue(Clear);
             clearing.To(keeping).IfFalse(Clear);
 
+            // Nothing is on show that has no place. The menu can switch a
+            // thing on that was cleared away, or never set down; nobody
+            // would be shown it, and the round, which goes by what is on
+            // show, would read out a slot with nothing in it. Where it
+            // matters more: someone else's copy may still hold the place it
+            // had before the clear, and would show it there until the slot
+            // came round.
+            var guard = fx.Layer(Options.Layers + " Guard");
+            var guarding = guard.State("Guarding");
+            foreach (var thing in _things)
+            {
+                var refuse = guard.State("Refuse " + thing.Name);
+                refuse.Behaviour<VRCAvatarParameterDriver>(driver => Drive(driver, Change(thing.On, 0f)));
+                guarding.To(refuse).IfTrue("IsLocal").IfTrue(thing.On).IfFalse(thing.Placed);
+                refuse.To(guarding).IfFalse(thing.On);
+            }
+
             // The mark: where the thing will stand and which way it will face, for the wearer alone.
             ShowWhileAiming(fx, Options.Layers + " Mark", FeaturePrefab.PathTo(_root, _mark));
 
             if (_button != null) ButtonLayers(fx);
 
             // Each bone the placer holds: on its slot, or on the wearer's aim while they carry it.
-            foreach (var (bone, thing) in _held)
+            foreach (var (bone, thing, upright) in _held)
             {
                 var path = FeaturePrefab.PathTo(_root, bone);
                 // A model's bones go by names with dots in, which a layer's may not have.
                 var label = bone.name.Replace('.', ' ');
+                var held = upright ? typeof(VRCPositionConstraint) : typeof(VRCParentConstraint);
                 AnimationClip Where(bool carried) => fx.Clip(Lower + " " + label + (carried ? " carried" : " standing"), clip => clip
-                    .Constant(path, typeof(VRCParentConstraint), "Sources.source0.Weight", carried ? 0f : 1f)
-                    .Constant(path, typeof(VRCParentConstraint), "Sources.source1.Weight", carried ? 1f : 0f));
+                    .Constant(path, held, "Sources.source0.Weight", carried ? 0f : 1f)
+                    .Constant(path, held, "Sources.source1.Weight", carried ? 1f : 0f));
                 Switch(fx, Options.Layers + " " + label + " Where", Where(true), Where(false),
                     on => on.IfTrue("IsLocal").Equal(Aim, thing.Slot),
                     off => off.IfFalse("IsLocal").Or().NotEqual(Aim, thing.Slot));

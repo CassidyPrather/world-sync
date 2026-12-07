@@ -65,9 +65,15 @@ namespace Wirenook.WorldSync.Editor
         /// <summary>The heading a client has turned a slot to, in degrees.</summary>
         public static float Yaw(Client client, int slot) => client.Pose(slot).localEulerAngles.y;
 
+        /// <param name="wanted">
+        /// On a bus whose round reads out only the slots a bool says are
+        /// worth it (<see cref="AnchorBus.AddLayers"/>): those bools, in
+        /// slot order. They are synced parameters of the feature's. Null
+        /// for a bus that reads every slot out.
+        /// </param>
         /// <returns>A report ending in "ok" or listing what failed.</returns>
         public static string Run(string prefabPath, string controllerPath, string prefix, int slots,
-            string place, string clear, string broadcast, float range = 512f)
+            string place, string clear, string broadcast, float range = 512f, string[] wanted = null)
         {
             var grid = new WorldGrid(range);
             var problems = new List<string>();
@@ -138,6 +144,9 @@ namespace Wirenook.WorldSync.Editor
                     if (valued)
                         for (var slot = 1; slot <= slots; slot++) wearer.Animator.SetFloat(prefix + "/" + slot + "/Value", Wanted(slot));
 
+                    // Everything is on show: the round is every slot.
+                    if (wanted != null)
+                        foreach (var name in wanted) wearer.Animator.SetBool(name, true);
                     wearer.Animator.SetBool(broadcast, true);
                     Client last = null;
                     foreach (var (interval, eased, turns, required) in new[]
@@ -148,6 +157,7 @@ namespace Wirenook.WorldSync.Editor
                         last?.Dispose();
                         // Someone who arrives after everything was placed.
                         var viewer = new Client(prefab, controller, prefix, false, truncate);
+                        if (wanted != null) viewer.AlsoSynced.AddRange(wanted);
                         last = viewer;
                         var complete = -1f;
                         var sinceSync = interval;
@@ -195,6 +205,20 @@ namespace Wirenook.WorldSync.Editor
                         // ahead of its turn, however long the round is, and
                         // only once.
                         var dialled = slots;
+                        // Turned while the first slot is being read out, a
+                        // round away from its own turn. Turned while its own
+                        // slot is on the air, a value is rightly read out
+                        // twice: once as it was, and once as it now is.
+                        if (slots > 1)
+                        {
+                            for (var waited = 0f; waited < 2f * turn && Mathf.RoundToInt(wearer.Animator.GetFloat(prefix + "/Slot")) != 1; waited += Step)
+                            {
+                                wearer.Advance(grid);
+                                last.Ease(false);
+                                last.Advance(grid);
+                            }
+                        }
+
                         wearer.Animator.SetFloat(prefix + "/" + dialled + "/Value", 0.05f);
                         var heard = -1f;
                         var aired = 0;
@@ -225,6 +249,50 @@ namespace Wirenook.WorldSync.Editor
                         text.AppendLine("  a value changed by the wearer: with the viewer after " + heard.ToString("0.0") + " s");
                     }
 
+                    if (wanted != null && slots > 2)
+                    {
+                        // Two things on show out of all there could be: someone
+                        // who loads the avatar now waits for those two, not for
+                        // a round of every slot.
+                        var shown = new[] { 2, slots };
+                        for (var slot = 1; slot <= slots; slot++) wearer.Animator.SetBool(wanted[slot - 1], shown.Contains(slot));
+                        wearer.Run(turn + 1f, grid);
+                        using (var late = new Client(prefab, controller, prefix, false, truncate))
+                        {
+                            late.AlsoSynced.AddRange(wanted);
+                            var have = -1f;
+                            var sinceUpdate = 0.1f;
+                            var each = AnchorBus.LoadSeconds + AnchorBus.AirSeconds + AnchorBus.GapSeconds;
+                            var patience = 2f * shown.Length * each + 1f;
+                            for (var elapsed = 0f; elapsed < patience && have < 0f; elapsed += Step)
+                            {
+                                wearer.Advance(grid);
+                                sinceUpdate += Step;
+                                if (sinceUpdate >= 0.1f)
+                                {
+                                    sinceUpdate = 0f;
+                                    late.Receive(wearer);
+                                }
+
+                                late.Ease(false);
+                                late.Advance(grid);
+                                if (shown.All(slot => late.Animator.GetBool(late.Bus + "/" + slot + "/Set") &&
+                                                      (late.Pose(slot).position - placed[slot - 1]).magnitude <= allowed))
+                                    have = elapsed;
+                            }
+
+                            if (have < 0f)
+                                problems.Add("With " + shown.Length + " of " + slots + " slots on show, someone who loaded the avatar late did not have them after " +
+                                             patience.ToString("0.0") + " s: the round is not passing over the rest.");
+                            text.AppendLine("  " + shown.Length + " of " + slots + " on show, and a late arrival has them after " +
+                                            (have < 0f ? "more than " + patience.ToString("0.0") : have.ToString("0.0")) + " s (a round of every slot is " +
+                                            turn.ToString("0.0") + " s)");
+                        }
+
+                        for (var slot = 1; slot <= slots; slot++) wearer.Animator.SetBool(wanted[slot - 1], true);
+                        wearer.Run(0.2f, grid);
+                    }
+
                     // Clearing has to reach a viewer who already has the layout.
                     wearer.Animator.SetBool(clear, true);
                     wearer.Run(0.3f, grid);
@@ -245,8 +313,27 @@ namespace Wirenook.WorldSync.Editor
                     }
 
                     var left = Enumerable.Range(1, slots).Count(slot => last.Animator.GetBool(last.Bus + "/" + slot + "/Set"));
-                    if (left > 0) problems.Add("After a clear, a viewer still has " + left + " slots placed.");
-                    text.AppendLine("  cleared: the viewer has " + left + " slots left");
+                    if (wanted == null)
+                    {
+                        if (left > 0) problems.Add("After a clear, a viewer still has " + left + " slots placed.");
+                        text.AppendLine("  cleared: the viewer has " + left + " slots left");
+                    }
+                    else
+                    {
+                        // Such a bus reads nothing out once nothing is on show,
+                        // so a viewer keeps the places it had. What it must not
+                        // keep is anything on show, and the wearer must not be
+                        // able to put a thing back on show that has no place.
+                        var showing = wanted.Count(name => last.Animator.GetBool(name));
+                        if (showing > 0) problems.Add("After a clear, a viewer still has " + showing + " things on show.");
+                        wearer.Animator.SetBool(wanted[0], true);
+                        wearer.Run(0.3f, grid);
+                        var refused = !wearer.Animator.GetBool(wanted[0]);
+                        if (!refused) problems.Add("After a clear, a thing with no place could be switched back on show.");
+                        text.AppendLine("  cleared: nothing on show for the viewer; a thing with no place " +
+                                        (refused ? "cannot" : "CAN") + " be switched on");
+                    }
+
                     last.Dispose();
                 }
             }

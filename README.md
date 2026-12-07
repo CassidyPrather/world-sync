@@ -197,6 +197,17 @@ there. So the people present have a new place within a second or two
 however many slots there are, where a whole round is just under a second
 for each slot.
 
+A feature can say which slots are worth reading out, with a bool for each
+(`AddLayers`' `wanted`). The round then passes over the others in a frame
+apiece, so it is as long as what is out and no longer: with two things
+standing out of fifteen there could be, someone who loads the avatar late
+has both in under two seconds, where a round of every slot is fourteen. A
+slot that has just been placed, or whose value has changed, is read out
+whatever its bool says. The placer's bools are its things' "on show" bits.
+The price is that a clear is no longer read out slot by slot once nothing
+is on show; the placer makes up for that by never letting a thing be on
+show without a place (below).
+
 Two parameters on the wearer's client say where a placement has got to,
 for a feature that needs to wait for it: `bus.Pending` is the slot's
 number from the moment it is chosen until its coordinates are stored, and
@@ -365,6 +376,29 @@ it is on show), one raycast, and a handful of constraints and local-only
 contacts. Whether a thing is being aimed is nobody else's business and
 is not synced.
 
+- **Late arrivals, and people who hide and show the avatar.** Their copy
+  starts with nothing placed and is given the layout by the round, which
+  reads out only what is on show, so they wait about a second for each
+  thing that is out. Two things have to hold for that to work at all, and
+  both were wrong once (a chest set down far from the world's origin
+  never appeared for someone who had hidden and shown the avatar):
+  - *The animator has to run.* A client does not let an avatar's animator
+    move anything while none of its renderers is in view. The placer's
+    bounds (`Extent`) therefore hold the whole range on every client from
+    the moment the avatar loads, by a constraint, and not only once the
+    animator has grown them: bounds that wait for the animator are a
+    speck at the world's origin, in nobody's view, for exactly the viewer
+    whose animator has yet to run. The prefab still rests with them
+    small, which is what the SDK measures. The cost is that the renderer
+    they belong to is never culled.
+  - *Nothing is on show that has no place.* A thing switched on from the
+    menu after a clear, or before it was ever set down, is switched off
+    again by the wearer's client.
+- **Things that must not turn.** `Hold(bone, thing, offset, upright:
+  true)` holds a bone at its thing's place and in the world's axes,
+  whatever the thing's heading: for a thing with no front, or for two
+  bones with a mesh skinned between them, which only lies straight while
+  both are turned alike (the shape collector's gate).
 - **Who sees what** is up to the feature. Everything the placer decides
   is in plain parameters (`thing.On`, `thing.Placed`, `placer.Aim`,
   `placer.Arming`), so the stage can put a game master's audiences on
@@ -415,7 +449,12 @@ Checked in the editor (`Tools > Wirenook > World Sync > Verify`):
   integer is rounded or truncated. On a bus that carries values, each
   slot is given one of its own and the viewer has to end up with those
   too; then the wearer changes one, and the viewer must have it within
-  three seconds, read out once and not over and over. With fifteen slots
+  three seconds, read out once and not over and over. On a bus whose
+  round reads out only what is on show, two slots are left on show out
+  of all of them and a third client loads the avatar: it has both in
+  1.5 to 1.8 s whether there are six slots or fifteen; and after a clear
+  a viewer has nothing on show and the wearer cannot switch a thing on
+  that has no place. With fifteen slots
   (the kit for The Sunken Crypt in cass-avatar) the layout arrives in
   one turn of 14.3 s and a changed value in 1.0 s; with updates only
   once a second, fifteen slots do not all arrive, which the check
@@ -434,6 +473,14 @@ Not checked, because it only runs in the VRChat client:
   synced parameters arrive together, so a slot's number never arrives
   ahead of its coordinates; and how often they arrive in a crowded
   instance. The check assumes the first two and varies the third.
+
+- **Why a late arrival was shown nothing.** The fix above rests on a
+  reading of the symptom (shown nothing after hiding and showing the
+  avatar, far from the world's origin) and of how Unity culls an
+  animator whose renderers are all out of view. It was not reproduced in
+  a client before the fix, and the fix has not been watched in one. What
+  is certain is that the round used to make such a viewer wait up to a
+  whole turn of every slot, and no longer does.
 
 - **Sending.** That a receiver's `_SenderLocalPosition` values are metres
   along its own axes, that local-only contacts on the same avatar see each

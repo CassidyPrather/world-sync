@@ -411,8 +411,20 @@ namespace Wirenook.WorldSync.Editor
         /// For each slot, which carry point (counted from 0) the cursor rides
         /// while that slot is being placed. Null when there is one.
         /// </param>
-        public void AddLayers(ControllerBuilder fx, string place, string clear, string broadcast, int[] carryFor = null)
+        /// <param name="wanted">
+        /// For each slot, a bool that says the slot is worth reading out:
+        /// the round passes over the others, so that it is as long as what
+        /// is out and no longer, and someone who loads the avatar late has
+        /// the layout that much sooner. A slot that has just been stored,
+        /// or whose value has changed, is read out whatever this says. The
+        /// bool has to be true whenever anyone is to be shown the slot.
+        /// Null reads every slot out, placed or not.
+        /// </param>
+        public void AddLayers(ControllerBuilder fx, string place, string clear, string broadcast, int[] carryFor = null,
+            string[] wanted = null)
         {
+            if (wanted != null && wanted.Length != _slots)
+                throw new ArgumentException("One bool for each of the bus's " + _slots + " slots, or none.", nameof(wanted));
             fx.Int(place).Bool(clear).Bool(broadcast).Bool("IsLocal").Float(SyncedAnchor.One, 1f)
                 .Int(Pending).Int(Fresh).Float(OnAir).Bool(SentPlaced);
             foreach (var axis in Axes)
@@ -443,9 +455,12 @@ namespace Wirenook.WorldSync.Editor
                 for (var slot = 1; slot <= _slots; slot++) fx.Float(Heading(slot));
             }
 
+            if (wanted != null)
+                foreach (var name in wanted) fx.Bool(name);
+
             DecodeLayer(fx);
             PlaceLayer(fx, place, clear, carryFor);
-            BroadcastLayer(fx, broadcast);
+            BroadcastLayer(fx, broadcast, wanted);
             ListenLayer(fx);
             if (HasValues) ValueLayers(fx);
         }
@@ -830,7 +845,7 @@ namespace Wirenook.WorldSync.Editor
         /// read out (<see cref="Fresh"/>) is taken next, whichever slot's
         /// turn it was, and the round goes on from there.
         /// </summary>
-        private void BroadcastLayer(ControllerBuilder fx, string broadcast)
+        private void BroadcastLayer(ControllerBuilder fx, string broadcast, string[] wanted)
         {
             var layer = fx.Layer(_prefix + " Broadcast");
             var quiet = layer.State("Quiet");
@@ -895,6 +910,26 @@ namespace Wirenook.WorldSync.Editor
                 }
             }
 
+            // The round's way in to each slot. Where the feature says which
+            // slots are worth reading out, a slot that is not is passed over
+            // in a frame: each has a state that looks, and goes on to the
+            // next slot's. The last one's goes back to Quiet, which is where
+            // a round with nothing in it hears of a slot that has just been
+            // stored, and starts again from there.
+            var entering = loading;
+            if (wanted != null)
+            {
+                entering = new List<StateBuilder>();
+                for (var slot = 1; slot <= _slots; slot++) entering.Add(layer.State("Turn " + slot));
+                for (var slot = 1; slot <= _slots; slot++)
+                {
+                    var turn = entering[slot - 1];
+                    turn.To(quiet).IfFalse(broadcast);
+                    turn.To(loading[slot - 1]).IfTrue(wanted[slot - 1]);
+                    turn.To(slot < _slots ? entering[slot] : quiet).IfFalse(wanted[slot - 1]);
+                }
+            }
+
             // Transitions are tried in the order they were added. Told to
             // stop, it finishes the slot it is on first, so the number never
             // comes down in the middle of a slot; then a slot that has just
@@ -906,14 +941,14 @@ namespace Wirenook.WorldSync.Editor
                 rest.To(quiet).AfterTime(1f).IfFalse(broadcast);
                 for (var fresh = 1; fresh <= _slots; fresh++) rest.To(jumping[fresh - 1]).AfterTime(1f).Equal(Fresh, fresh);
                 for (var stale = 1; stale <= renewing.Count; stale++) rest.To(renewing[stale - 1]).AfterTime(1f).Equal(Stale, stale);
-                rest.To(loading[slot % _slots]).AfterTime(1f).IfTrue(broadcast);
+                rest.To(entering[slot % _slots]).AfterTime(1f).IfTrue(broadcast);
             }
 
             for (var fresh = 1; fresh <= _slots; fresh++)
                 quiet.To(jumping[fresh - 1]).IfTrue("IsLocal").IfTrue(broadcast).Equal(Fresh, fresh);
             for (var stale = 1; stale <= renewing.Count; stale++)
                 quiet.To(renewing[stale - 1]).IfTrue("IsLocal").IfTrue(broadcast).Equal(Stale, stale);
-            quiet.To(loading[0]).IfTrue("IsLocal").IfTrue(broadcast);
+            quiet.To(entering[0]).IfTrue("IsLocal").IfTrue(broadcast);
         }
 
         /// <summary>Every other client copies what it hears into its own copy of the slot named.</summary>
