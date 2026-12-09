@@ -1083,7 +1083,7 @@ namespace Wirenook.WorldSync.Editor
         }
 
         /// <summary>A menu switch that starts and stops aiming a thing.</summary>
-        public void MenuAim(GameObject holder, PlacerThing thing, string label, string icon = "drop")
+        public void MenuAim(GameObject holder, PlacerThing thing, string label, string icon = "aim")
         {
             FeaturePrefab.MenuToggle(holder, label, icon, Aim, thing.Slot);
             Local(holder);
@@ -1126,7 +1126,7 @@ namespace Wirenook.WorldSync.Editor
             }
 
             var dial = FeaturePrefab.Child(holder.transform.parent.gameObject, "Menu Facing");
-            FeaturePrefab.MenuRadial(dial, "Turn it", "reset", Dial);
+            FeaturePrefab.MenuRadial(dial, "Turn it", "turn", Dial);
             Local(dial);
             dial.transform.SetSiblingIndex(holder.transform.GetSiblingIndex() + 1);
         }
@@ -1141,7 +1141,7 @@ namespace Wirenook.WorldSync.Editor
         }
 
         /// <summary>A menu button that takes everything away.</summary>
-        public void MenuClear(GameObject holder, string label = "Clear all", string icon = "pick-up")
+        public void MenuClear(GameObject holder, string label = "Clear all", string icon = "clear-all")
         {
             FeaturePrefab.MenuButton(holder, label, icon, Clear);
             Local(holder);
