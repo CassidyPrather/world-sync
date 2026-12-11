@@ -272,8 +272,8 @@ namespace Wirenook.WorldSync.Editor
         public const float RollRing = 0.1f;
 
         /// <summary>
-        /// The size the bounds are held at while nothing is shown, as a
-        /// share of their whole. Small enough to be a speck at the world's
+        /// The size the bounds are held at until there is something to
+        /// show, as a share of their whole. Small enough to be a speck at the world's
         /// origin, and not nought: a mesh is skinned in the space of the
         /// object its bounds are measured from, and nothing can be measured
         /// from an object of no size at all.
@@ -364,26 +364,31 @@ namespace Wirenook.WorldSync.Editor
             // its meshes are the bus's whole range, measured from the world's
             // origin. The object they are measured from rests at next to no
             // size, which makes them a speck until there is something to
-            // show (KeepDrawn).
+            // show (KeepDrawn) and whole from then on (the Extent layer).
             //
-            // That is what the avatar is measured as, by the SDK and by a
-            // client as it loads. Once it is running, a constraint holds
-            // the object at its whole size on every client, whatever is or
-            // is not on show. It has to: a client does not let an avatar's
-            // animator move anything while none of the avatar's renderers
-            // is in its view, and a renderer whose bounds are a speck at
-            // the world's origin is in nobody's. Left to the animator to
-            // grow them, the bounds stayed a speck for anyone not facing
-            // the wearer (or the origin), and with them every slot stayed
-            // where it rests: someone who loaded the avatar late was shown
-            // nothing until they happened to look the right way. Bounds
-            // that hold the whole range hold the viewer, so the animator
-            // always runs and things are where they stand.
+            // Only the animator may grow them. VRChat ranks an avatar with
+            // its constraints at work, and bounds past five metres by six
+            // are Very Poor whatever else the avatar is: for five days a
+            // constraint held this object at its whole size from the moment
+            // the avatar loaded, the SDK went on measuring the speck it
+            // rests as, and every avatar with a mesh drawn through a placer
+            // was Very Poor on VRChat while it verified Medium here. Nothing
+            // that is in force as the avatar rests may size or move this
+            // object, and a build is now measured with its constraints
+            // settled wherever it is verified.
+            //
+            // What the constraint was for is real, and is only partly kept.
+            // A client does not let an avatar's animator move anything
+            // while none of the avatar's renderers is in its view, and a
+            // speck at the world's origin is in nobody's; so a viewer's
+            // copy grows the bounds, and moves its slots, the first time
+            // the wearer's own figure is in that viewer's view after there
+            // is something to show, and not before.
             _extent = FeaturePrefab.Child(world.gameObject, "Extent").transform;
             _extent.localScale = Vector3.one * AtRest;
-            var grown = Constrain<VRCScaleConstraint>(_extent.gameObject);
-            grown.AddSource(new VRCConstraintSource { SourceTransform = world, Weight = 1f });
-            grown.ScaleOffset = Vector3.one;
+            // One built while a constraint held it whole.
+            var grown = _extent.GetComponent<VRCScaleConstraint>();
+            if (grown != null) UnityEngine.Object.DestroyImmediate(grown);
 
             // Which way a thing being aimed faces: the way the wearer does,
             // and then turned by the wrist (or a dial). Kept in the world's
@@ -625,8 +630,10 @@ namespace Wirenook.WorldSync.Editor
         /// <summary>
         /// Every clip that shows something drawn through the placer calls
         /// this: it keeps the bounds whole for as long as the clip plays.
-        /// While no such clip plays, the bounds are a point and nothing is
-        /// drawn or skinned.
+        /// Until such a clip has played, or a thing has been on show, the
+        /// bounds are a point and nothing is drawn or skinned. This and the
+        /// Extent layer are the only things that may grow them: never a
+        /// constraint, which VRChat ranks the avatar with.
         /// </summary>
         public void KeepDrawn(ClipBuilder clip)
         {
@@ -718,9 +725,23 @@ namespace Wirenook.WorldSync.Editor
             if (Options.Hands) fx.Float(Push).Float(RollAxis("X")).Float(RollAxis("Y"));
             foreach (var thing in _things) fx.Bool(thing.On).Bool(thing.Placed);
 
+            // The bounds rest at a point, which is how the avatar loads and
+            // how it is ranked. From the first time a thing is on show (or,
+            // for the wearer, aimed) they are whole, and stay whole until
+            // the avatar is loaded again, things on show or not: a viewer's
+            // copy can only grow them while the wearer is in that viewer's
+            // view, and with bounds that came and went with what is on show
+            // it would need that again for every thing set down after a
+            // clear. Whole bounds hold the viewer, so from then on the
+            // animator always runs.
             var extentPath = FeaturePrefab.PathTo(_root, _extent);
-            fx.Layer(Options.Layers + " Extent").State("None", fx.Clip(Lower + " extent none", clip =>
-                PopToggle.Scale(clip, extentPath, AnimationCurve.Constant(0f, 1f / 60f, AtRest))));
+            AnimationClip Sized(string name, float size) => fx.Clip(Lower + " extent " + name, clip =>
+                PopToggle.Scale(clip, extentPath, AnimationCurve.Constant(0f, 1f / 60f, size)));
+            var extent = fx.Layer(Options.Layers + " Extent");
+            var speck = extent.State("None", Sized("none", AtRest));
+            var grown = extent.State("Whole", Sized("whole", 1f));
+            speck.To(grown).IfTrue("IsLocal").NotEqual(Aim, 0);
+            foreach (var thing in _things) speck.To(grown).IfTrue(thing.On);
 
             // The round reads out what is on show and passes over the rest, so
             // someone who loads the avatar late waits a second for each thing

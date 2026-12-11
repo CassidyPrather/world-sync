@@ -383,21 +383,32 @@ is not synced.
 - **Late arrivals, and people who hide and show the avatar.** Their copy
   starts with nothing placed and is given the layout by the round, which
   reads out only what is on show, so they wait about a second for each
-  thing that is out. Two things have to hold for that to work at all, and
-  both were wrong once (a chest set down far from the world's origin
-  never appeared for someone who had hidden and shown the avatar):
-  - *The animator has to run.* A client does not let an avatar's animator
-    move anything while none of its renderers is in view. The placer's
-    bounds (`Extent`) therefore hold the whole range on every client from
-    the moment the avatar loads, by a constraint, and not only once the
-    animator has grown them: bounds that wait for the animator are a
-    speck at the world's origin, in nobody's view, for exactly the viewer
-    whose animator has yet to run. The prefab still rests with them
-    small, which is what the SDK measures. The cost is that the renderer
-    they belong to is never culled.
+  thing that is out. Two things have to hold for that to work at all (a
+  chest set down far from the world's origin never appeared for someone
+  who had hidden and shown the avatar):
+  - *The animator has to run*, and it is not guaranteed to. A client does
+    not let an avatar's animator move anything while none of its
+    renderers is in view, and the placer's bounds (`Extent`) rest as a
+    speck at the world's origin, in nobody's view. So a viewer's copy
+    grows them, and puts its slots where they stand, the first time the
+    wearer's own figure is in that viewer's view after there is something
+    to show. From then on they stay whole until the avatar is loaded
+    again (the Extent layer's "Whole"), things on show or not, so nothing
+    set down later waits for another look at the wearer; the renderer
+    they belong to is then never culled.
   - *Nothing is on show that has no place.* A thing switched on from the
     menu after a clear, or before it was ever set down, is switched off
     again by the wearer's client.
+- **Only the animator grows the bounds, never a constraint.** VRChat
+  ranks an avatar with its constraints at work, and bounds past five
+  metres by six by five are Very Poor whatever else the avatar is. From
+  2026-12-06 to 2026-12-11 a scale constraint held `Extent` whole from
+  the moment the avatar loaded, so that no viewer had to look at the
+  wearer first; the SDK measured the speck the prefab rests as, and
+  every avatar with a mesh drawn through a placer verified Medium or
+  Poor and was Very Poor on VRChat. Bounds that hold the world from the
+  moment an avatar loads are what that rank is for; the look at the
+  wearer is the price of not having them.
 - **Things that must not turn.** `Hold(bone, thing, offset, upright:
   true)` holds a bone at its thing's place and in the world's axes,
   whatever the thing's heading: for a thing with no front, or for two
@@ -478,13 +489,16 @@ Not checked, because it only runs in the VRChat client:
   ahead of its coordinates; and how often they arrive in a crowded
   instance. The check assumes the first two and varies the third.
 
-- **Why a late arrival was shown nothing.** The fix above rests on a
-  reading of the symptom (shown nothing after hiding and showing the
-  avatar, far from the world's origin) and of how Unity culls an
-  animator whose renderers are all out of view. It was not reproduced in
-  a client before the fix, and the fix has not been watched in one. What
-  is certain is that the round used to make such a viewer wait up to a
-  whole turn of every slot, and no longer does.
+- **Why a late arrival was shown nothing.** Two causes were read off the
+  symptom (shown nothing after hiding and showing the avatar, far from
+  the world's origin), and neither was reproduced in a client. What is
+  certain is that the round used to make such a viewer wait up to a
+  whole turn of every slot, and no longer does. The other, an animator
+  that does not run while none of its renderers is in view, was first
+  answered with bounds held whole by a constraint, which cost the rank
+  (above) and is gone; what answers it now is that the bounds stay whole
+  once grown. Whether a late arrival who has not yet looked at the
+  wearer is shown what stands has to be watched in a client.
 
 - **Sending.** That a receiver's `_SenderLocalPosition` values are metres
   along its own axes, that local-only contacts on the same avatar see each
