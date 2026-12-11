@@ -560,6 +560,8 @@ namespace Wirenook.WorldSync.Editor
         /// </param>
         public void Hold(Transform bone, PlacerThing thing, Vector3 offset, bool upright = false)
         {
+            // Whatever is drawn under it is set down in the world with the thing, and no part of the wearer's figure.
+            FeaturePrefab.Ensure<WirenookApart>(bone.gameObject).withChildren = true;
             _held.RemoveAll(held => held.bone == bone);
             _held.Add((bone, thing, upright));
             if (!upright)
@@ -598,10 +600,17 @@ namespace Wirenook.WorldSync.Editor
         /// avatar's toon shader, makes a thing it holds a hologram while
         /// the wearer is putting it down (<see cref="Hologram"/>). Call it
         /// after every <see cref="Hold(string,PlacerThing)"/>.
+        ///
+        /// Such a renderer draws things set down in the world, and stands
+        /// apart from the wearer's figure (<see cref="WirenookApart"/>):
+        /// whatever hides the wearer, or draws them as a spectre, leaves it
+        /// as it is, and whether a thing on it is shown is its feature's
+        /// to say.
         /// </summary>
         /// <param name="copyPath">Where to keep a tagged copy of a mesh this repository did not write (a model's).</param>
         public void Reach(SkinnedMeshRenderer renderer, string copyPath = null)
         {
+            FeaturePrefab.Ensure<WirenookApart>(renderer.gameObject);
             renderer.rootBone = _extent;
             renderer.localBounds = Bounds;
             renderer.updateWhenOffscreen = false;

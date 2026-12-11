@@ -10,6 +10,7 @@ GameObject:
   m_Component:
   - component: {fileID: 101484345111955197}
   - component: {fileID: 8342039977127346812}
+  - component: {fileID: 6827660010329233534}
   m_Layer: 0
   m_Name: Anchor
   m_TagString: Untagged
@@ -147,6 +148,19 @@ MonoBehaviour:
   AffectsRotationX: 1
   AffectsRotationY: 1
   AffectsRotationZ: 1
+--- !u!114 &6827660010329233534
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 104375609726773485}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 5a65004c1ae9bf340ac7cc8443367363, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  withChildren: 1
 --- !u!1 &108879328331148359
 GameObject:
   m_ObjectHideFlags: 0

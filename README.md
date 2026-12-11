@@ -90,6 +90,23 @@ there.
 `Runtime/Core/WorldGrid.cs` holds the arithmetic (cell size, blend
 weights, what each reading must be) with tests for the full round trip.
 
+**Dropped again before it was let go.** When the switch goes off the
+anchor stays put for a moment (whatever plays in place, a prop shrinking
+away) and is then let go. A wearer who switches it on again inside that
+moment has it measured again where it now is. Before, it waited to be
+switched off once more, carried about, while everyone else held it where
+they had seen it dropped.
+
+**Apart from the wearer.** What is built on a synced anchor is something
+left in the world, and `SyncedAnchor.Configure` marks the anchor so
+(`WirenookApart` of `net.wirenook.assets`, for everything under it): a
+feature that hides the wearer, or draws them as a spectre, leaves it as it
+is, and the prop stays for everyone when its owner turns invisible. A
+prop that is also carried about on its anchor (a lamp in the hand, until
+it is placed) has to go with the wearer by its own means while it is.
+`Placer.Hold` and `Placer.Reach` mark what a placer sets down the same
+way.
+
 ## Aiming
 
 By default a dropped prop appears at its carry point, a step in front of

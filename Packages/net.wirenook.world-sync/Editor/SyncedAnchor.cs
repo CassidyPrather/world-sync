@@ -9,6 +9,7 @@ using VRC.SDK3.Avatars.Components;
 using VRC.SDK3.Dynamics.Constraint.Components;
 using VRC.SDK3.Dynamics.Contact.Components;
 using VRC.SDKBase;
+using Wirenook.Assets;
 using Wirenook.Assets.Editor;
 using Wirenook.WorldSync.Core;
 
@@ -88,6 +89,13 @@ namespace Wirenook.WorldSync.Editor
         /// <summary>
         /// Builds the rig under <paramref name="root"/> for an anchor that
         /// follows <paramref name="carry"/> until dropped.
+        ///
+        /// What is built under the anchor is something left in the world,
+        /// and stands apart from the wearer's figure
+        /// (<see cref="WirenookApart"/>): whatever hides the wearer, or
+        /// draws them as a spectre, leaves it as it is. A prop that is also
+        /// carried about on its anchor, in the hand, has to go with the
+        /// figure by its own means while it is.
         /// </summary>
         /// <param name="prefix">Prefix for the rig's parameters, unique per anchor on an avatar.</param>
         /// <param name="range">Metres from the world origin the anchor can be dropped at, on each axis.</param>
@@ -95,6 +103,7 @@ namespace Wirenook.WorldSync.Editor
         {
             var rig = new SyncedAnchor(root, anchor, prefix, range);
             rig.Build(carry);
+            FeaturePrefab.Ensure<WirenookApart>(anchor).withChildren = true;
             return rig;
         }
 
@@ -357,6 +366,10 @@ namespace Wirenook.WorldSync.Editor
                 state.To(leaving).IfFalse(dropParameter);
             if (lingers) leaving.To(release).AfterTime(1f);
             release.To(carried).IfFalse(dropParameter);
+            // Dropped again before it had been let go: measured again, where it is now. Without
+            // this it waited here, carried about, for the switch to go off once more, while
+            // everyone else held it where they had seen it dropped.
+            release.To(measure).IfTrue(dropParameter).IfTrue("IsLocal");
 
             // Everyone else: hold the anchor where it was seen dropped until
             // the synced position is ready, then go to it. Someone who arrives
