@@ -356,7 +356,11 @@ A thing is put down in four steps, all on the wearer's client:
 Turning the pointing hand over turns the thing (thumb up, it faces the
 wearer; a quarter turn of the wrist is half a turn of the thing), and a
 dial in the menu turns it on top of that, for a wearer whose hand does
-not turn.
+not turn. With `DeskByMenu` as well, a wearer at a desk (VRChat's
+`VRMode` is not 1) is not read by the hands at all: the thing faces
+them, the dial alone turns it, and a hand that an emote brings to where
+the button would be presses nothing. The game master's stage is built
+so; in VR it changes nothing.
 
 ```csharp
 Placer.Prepare();                                     // once, before editing prefabs

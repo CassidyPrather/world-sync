@@ -75,6 +75,17 @@ namespace Wirenook.WorldSync.Editor
         /// <summary>"Set down" in the menu, with hands as well as without: for a wearer at a desk.</summary>
         public bool MenuSet;
 
+        /// <summary>
+        /// With hands, a dial and "Set down" together: a wearer at a desk
+        /// (VRChat's VRMode is not 1) is not read by the hands at all. The
+        /// thing faces them at rest and the dial alone turns it, as on a
+        /// placer built without hands, and a hand that an emote brings to
+        /// where the button would float presses nothing. In VR nothing is
+        /// different. For a feature whose wearers at a desk are to have
+        /// exactly what a placer without hands gives them.
+        /// </summary>
+        public bool DeskByMenu;
+
         /// <summary>Metres the button floats above the wrist of the pointing hand.</summary>
         public float ButtonAbove = 0.12f;
 
@@ -304,6 +315,8 @@ namespace Wirenook.WorldSync.Editor
             if (things.Length == 0) throw new ArgumentException("A placer with nothing to set down.", nameof(things));
             options = options ?? new PlacerOptions();
             if (!options.Hands && !options.MenuSet) throw new ArgumentException("A placer without hands sets things down from the menu: give it MenuSet.");
+            if (options.DeskByMenu && !(options.Hands && options.Dial && options.MenuSet))
+                throw new ArgumentException("DeskByMenu is for a placer with Hands, Dial and MenuSet: at a desk the menu and the dial are all there is.");
             var placer = new Placer(root, aimer, options);
             placer.Build(things);
             return placer;
@@ -904,8 +917,24 @@ namespace Wirenook.WorldSync.Editor
                 turning = layer.State("Turning", tree);
             }
 
-            resting.To(turning).IfTrue("IsLocal").NotEqual(Aim, 0);
+            if (!Options.DeskByMenu)
+            {
+                resting.To(turning).IfTrue("IsLocal").NotEqual(Aim, 0);
+                turning.To(resting).Equal(Aim, 0);
+                return;
+            }
+
+            // At a desk a hand hangs wherever the idle pose leaves it, and
+            // what it reads is nobody's choice: the thing faces the wearer,
+            // as it does on a placer without hands, and the dial (the twist
+            // above this) turns it from there.
+            var facing = layer.State("At A Desk", fx.Clip(Lower + " turn at a desk", clip => Facing(clip, path, 180f)));
+            resting.To(turning).IfTrue("IsLocal").NotEqual(Aim, 0).Equal("VRMode", 1);
+            resting.To(facing).IfTrue("IsLocal").NotEqual(Aim, 0).NotEqual("VRMode", 1);
             turning.To(resting).Equal(Aim, 0);
+            facing.To(resting).Equal(Aim, 0);
+            turning.To(facing).NotEqual("VRMode", 1);
+            facing.To(turning).Equal("VRMode", 1);
         }
 
         /// <summary>With hands and a dial: the dial turns the thing on top of the wrist, nought at rest.</summary>
@@ -973,6 +1002,8 @@ namespace Wirenook.WorldSync.Editor
             var letGo = stored.To(idle).Equal(Now, 0);
             if (Options.MenuSet) letGo.IfFalse(Set);
             if (Options.Hands) letGo.Less(Push, ReleasedBelow);
+            // At a desk no hand is waited for: where one happens to hang is not a press held.
+            if (Options.DeskByMenu) stored.To(idle).Equal(Now, 0).IfFalse(Set).NotEqual("VRMode", 1);
 
             // If the bus never takes the number up, let go after a while rather than wait for good.
             var giveUp = fx.Clip(Lower + " click wait", clip => clip.Hold(3f));
@@ -988,7 +1019,13 @@ namespace Wirenook.WorldSync.Editor
 
                 if (Options.MenuSet)
                     foreach (var state in new[] { wait, ready }) state.To(click).IfTrue(Set).Equal(Aim, slot);
-                if (Options.Hands) ready.To(click).Greater(Push, PressedAbove).Equal(Aim, slot);
+                if (Options.Hands)
+                {
+                    var pushed = ready.To(click).Greater(Push, PressedAbove).Equal(Aim, slot);
+                    // The button is not out at a desk, and an emote's hand in its place is no press.
+                    if (Options.DeskByMenu) pushed.Equal("VRMode", 1);
+                }
+
                 idle.To(click).IfTrue("IsLocal").Equal(Now, slot).Equal(Arming, 0);
                 foreach (var state in new[] { wait, ready }) state.To(click).Equal(Now, slot);
 
@@ -1107,7 +1144,8 @@ namespace Wirenook.WorldSync.Editor
         /// placer with a dial, the dial beside it that turns it. On a placer
         /// with neither, it takes away what an earlier build left.
         /// </summary>
-        public void MenuSet(GameObject holder, string label = "Set down", string icon = "drop")
+        /// <param name="dial">False for a page whose things have no front (a round one): the button alone.</param>
+        public void MenuSet(GameObject holder, string label = "Set down", string icon = "drop", bool dial = true)
         {
             var beside = holder.transform.parent.Find("Menu Facing");
             if (!Options.MenuSet)
@@ -1119,16 +1157,19 @@ namespace Wirenook.WorldSync.Editor
 
             FeaturePrefab.MenuButton(holder, label, icon, Set);
             Local(holder);
-            if (!Options.Dial)
+            if (!Options.Dial || !dial)
             {
                 if (beside != null) UnityEngine.Object.DestroyImmediate(beside.gameObject);
                 return;
             }
 
-            var dial = FeaturePrefab.Child(holder.transform.parent.gameObject, "Menu Facing");
-            FeaturePrefab.MenuRadial(dial, "Turn it", "turn", Dial);
-            Local(dial);
-            dial.transform.SetSiblingIndex(holder.transform.GetSiblingIndex() + 1);
+            var facing = FeaturePrefab.Child(holder.transform.parent.gameObject, "Menu Facing");
+            FeaturePrefab.MenuRadial(facing, "Turn it", "turn", Dial);
+            Local(facing);
+            // Straight after the button, wherever that is. Taken out of the
+            // row first: an index is counted with the object still in it.
+            facing.transform.SetAsLastSibling();
+            facing.transform.SetSiblingIndex(holder.transform.GetSiblingIndex() + 1);
         }
 
         /// <summary>A dial in the menu for a thing's value. It is the wearer's own; the bus tells everyone else.</summary>
