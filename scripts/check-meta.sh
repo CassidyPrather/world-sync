@@ -42,16 +42,13 @@ if [ -n "$missing" ]; then
     status=1
 fi
 
-# Any meta whose subject is gone?
-while IFS= read -r meta; do
-    [ -z "$meta" ] && continue
-    target=${meta%.meta}
-    if ! printf '%s\n' "$files" | grep -qxF "$target" \
-        && ! printf '%s\n' "$files" | grep -q "^$(printf '%s' "$target" | sed 's/[].[^$*\\]/\\&/g')/"; then
-        echo "check-meta: stale meta (its subject is no longer tracked): $meta"
-        status=1
-    fi
-done <<< "$metas"
+# Any meta whose subject is gone? (One comparison of sorted lists: a grep -q for
+# each meta closes the pipe on a long list, and pipefail calls that a failure.)
+stale=$(comm -13 <(printf '%s\n' "$wanted") <(printf '%s\n' "$metas" | sort -u) | sed '/^$/d')
+if [ -n "$stale" ]; then
+    printf '%s\n' "$stale" | sed 's/^/check-meta: stale meta (its subject is no longer tracked): /'
+    status=1
+fi
 
 [ "$status" -eq 0 ] && echo "check-meta: ok"
 exit "$status"
